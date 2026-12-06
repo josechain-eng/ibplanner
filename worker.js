@@ -3213,6 +3213,22 @@ async function _asisBlobElegido(env) {
 // El envio del asistente (pasada y chequeo horario): manda a las suscripciones de
 // la sync key, anota cada envio en push_log y poda las muertas. UN solo bloque
 // para los dos caminos. Devuelve cuantos se entregaron.
+// Etiqueta de la notificacion, sacada del alarmId. Dos avisos con la MISMA
+// etiqueta se reemplazan en el telefono en vez de apilarse; con etiquetas
+// distintas conviven. El service worker las manda con requireInteraction, asi
+// que no se borran solas: sin esto, el de la manana seguia en la bandeja cuando
+// llegaba el de la tarde (Pepe vio el del 4-dic a medianoche del 5).
+//
+// NO se usa el alarmId como etiqueta a proposito: el service worker lo usa para
+// no repetir un aviso ya mostrado (cache lbp-fired-v1), asi que un alarmId fijo
+// haria que el segundo aviso del dia no se mostrara NUNCA.
+function _asisEtiqueta(alarmId) {
+  const id = String(alarmId || '');
+  if (id.indexOf('asis_') === 0) return 'asis';   // pasadas y chequeo horario
+  if (id.indexOf('prio_') === 0) return 'prio';   // recordatorio de prioritarias
+  return '';                                      // las alarmas se apilan, y esta bien
+}
+
 async function _asisEnviarPush(env, syncKey, now, titulo, cuerpo, alarmId, pasadaLog) {
   let enviados = 0;
   // El TC se antepone ACA y no en cada llamador a proposito: asi ningun camino de
@@ -3234,7 +3250,7 @@ async function _asisEnviarPush(env, syncKey, now, titulo, cuerpo, alarmId, pasad
     for (const sub of subs) {
       try {
         await sendPush(sub, { title: titulo, body: cuerpo,
-          alarmId: alarmId, vibration: 'long' });
+          alarmId: alarmId, tag: _asisEtiqueta(alarmId), vibration: 'long' });
         enviados++;
       } catch (e) {
         // un device caido no puede tumbar a los demas, pero si queda anotado

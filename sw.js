@@ -105,13 +105,17 @@ function urlB64ToUint8Array(b64) {
   return arr;
 }
 
-function showAlarm(title, body, tag, vibration, ir) {
+function showAlarm(title, body, tag, vibration, ir, reemplaza) {
   var vPattern = vibration === 'verylong'
     ? [1200, 300, 1200, 300, 1500]
     : [600, 150, 600, 150, 1000];
   return self.registration.showNotification('🔔 ' + title, {
     body: body,
     tag: tag || 'lbp_alarm',
+    // Con la misma etiqueta Android REEMPLAZA la notificacion anterior, pero en
+    // silencio: sin renotify el aviso de la tarde pisaria al de la manana sin
+    // sonar y Pepe no se enteraria. Peor que el problema que vino a arreglar.
+    renotify: !!reemplaza,
     requireInteraction: true,
     vibrate: vPattern,
     silent: false,
@@ -134,8 +138,12 @@ self.addEventListener('push', function(e) {
   var alarmId = data.alarmId || String(Date.now());
   // Cancel SW-side timer for this alarm — cloud push already handled it
   if (_timers[alarmId]) { clearTimeout(_timers[alarmId]); delete _timers[alarmId]; }
-  // Use same tag prefix as SW timer so OS deduplicates if both fire
-  var tag = 'lbp_' + alarmId;
+  // La etiqueta decide que se apila y que se reemplaza. Si el worker manda una
+  // (los avisos del asistente), todos los de esa familia comparten tarjeta y el
+  // nuevo pisa al viejo. Si no, se usa el alarmId, que es unico por alarma: cada
+  // una es su propia cosa y apilarlas es lo correcto.
+  var agrupa = !!data.tag;
+  var tag = agrupa ? ('lbp_' + data.tag) : ('lbp_' + alarmId);
   var firedUrl = new Request('https://lbp.local/fired/' + encodeURIComponent(alarmId));
   // Check if page-side check() already showed this alarm. If so, skip the OS notification
   // to prevent the duplicate buzz (check() fires first, then cloud push arrives ~30s later).
@@ -151,11 +159,11 @@ self.addEventListener('push', function(e) {
         }
         return broadcast
           .then(function() { return cache.put(firedUrl, new Response(String(Date.now()))); })
-          .then(function() { return showAlarm(data.title || 'Reminder', data.body || '', tag, data.vibration || 'long', data.ir); });
+          .then(function() { return showAlarm(data.title || 'Reminder', data.body || '', tag, data.vibration || 'long', data.ir, agrupa); });
       });
     }).catch(function() {
       // Cache unavailable — fall back to always showing
-      return showAlarm(data.title || 'Reminder', data.body || '', tag, data.vibration || 'long', data.ir);
+      return showAlarm(data.title || 'Reminder', data.body || '', tag, data.vibration || 'long', data.ir, agrupa);
     })
   );
 });
