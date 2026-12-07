@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '5.95';
+  window.LBP_VERSION = '5.96';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -19964,6 +19964,27 @@ function _sideNum(x, dec) {
 function _sideUSD(x) { var n = Number(x) || 0; return (n < 0 ? '−$' : '$') + _sideNum(Math.abs(n)); }
 function _sideCol(n) { return (Number(n) || 0) < 0 ? 'var(--red)' : 'var(--green)'; }
 
+// De donde sale la pauta que muestra el tablero. El worker ya separa el gasto
+// que entra solo de Meta del que esta cargado a mano; aca se decide QUE se le
+// dice a Pepe. Vive suelto y se prueba suelto: un aviso que sale siempre deja
+// de avisar, y eso una prueba de texto no lo mide.
+window._lbpSidePauta = function (d) {
+  var t = (d && d.totales) || {};
+  var m = (d && d.meta) || {};
+  var vivo = Number(t.marketingVivo) || 0;
+  var manual = Number(t.marketingManual) || 0;
+  var aMano = (d && d.pautaAMano) || [];
+  var aviso = '';
+  if (!m.hay) {
+    if (manual > 0) aviso = 'Todavia no hay ninguna lectura de Meta: toda la pauta de esta pantalla esta cargada a mano.';
+  } else if (m.viejo) {
+    aviso = 'La ultima lectura de Meta esta vieja (mas de unas horas): el gasto vivo puede estar atrasado.';
+  } else if (!m.completo) {
+    aviso = 'Una cuenta de Meta no contesto: los productos que dependen de ella muestran el gasto cargado a mano, no un cero.';
+  }
+  return { vivo: vivo, manual: manual, aMano: aMano, aviso: aviso };
+};
+
 function SideScreen(_ref_side) {
   var _sd1 = useState(null), _sd2 = _slicedToArray(_sd1, 2), d = _sd2[0], setD = _sd2[1];
   var _sd3 = useState(''), _sd4 = _slicedToArray(_sd3, 2), err = _sd4[0], setErr = _sd4[1];
@@ -20083,6 +20104,7 @@ function SideScreen(_ref_side) {
 
   var tot = d.totales || { clientes: 0, ingreso: 0, marketing: 0, otros: 0, resultado: 0 };
   var prods = d.productos || [];
+  var pauta = window._lbpSidePauta(d);
 
   // ── Resumen ──
   var lineas = ['digital', 'dropshipping', 'apps'];
@@ -20155,12 +20177,23 @@ function SideScreen(_ref_side) {
     seccion('Caja · que salio y que entro'),
     tarjeta(tabla(['Concepto', 'Digitales', 'Dropshipping', 'Micro apps', 'Total'], filasCaja, pieCaja, 560)),
     d.cajaNota ? _sideH('div', { style: { fontSize: 11.5, color: 'var(--text-muted)', marginTop: -4, marginBottom: 4 } }, d.cajaNota) : null,
+    _sideH('div', { key: 'pv', style: { fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2, marginBottom: 4, lineHeight: 1.5 } },
+      pauta.manual > 0
+        ? ('De la pauta, ' + _sideUSD(pauta.vivo) + ' entra sola de Meta y ' + _sideUSD(pauta.manual) + ' va cargada a mano.')
+        : ('Los ' + _sideUSD(pauta.vivo) + ' de pauta entran solos de Meta.'),
+      pauta.aviso ? _sideH('div', { key: 'av', style: { color: 'var(--orange)', marginTop: 3 } }, '\u26a0 ' + pauta.aviso) : null),
 
     seccion('Consolidado · producto por producto'),
     tarjeta(tabla(['Producto', 'Precio', 'Deja por venta', 'Clientes', 'Ventas', 'Marketing', 'Otros', 'Resultado'],
       filasCons,
       ['Total', '', '', { v: String(tot.clientes) }, _sideNum(tot.ingreso), _sideNum(tot.marketing),
         _sideNum(tot.otros), { v: _sideNum(tot.resultado), col: _sideCol(tot.resultado) }], 700)),
+    pauta.aMano.length ? _sideH('div', { key: 'am', style: { fontSize: 11.5, color: 'var(--text-muted)',
+      marginTop: -4, marginBottom: 4, lineHeight: 1.5 } },
+      pauta.aMano.map(function (x) {
+        return _sideH('div', { key: x.id },
+          _sideH('b', null, x.nombre), ' - pauta cargada a mano' + (x.nota ? ': ' + x.nota : '.'));
+      })) : null,
 
     (d.sugerencias || []).length ? _sideH('div', { key: 'sg' }, seccion('Lo que yo haria'),
       tarjeta(d.sugerencias.map(function (s, i) {

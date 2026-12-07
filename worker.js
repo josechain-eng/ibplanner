@@ -1815,7 +1815,12 @@ function _sideArmar(base, ventas, hoy, meta) {
     porProd[c].neto += Number(v.neto) || 0;
   }
   const productos = [];
-  const tot = { clientes: 0, ingreso: 0, marketing: 0, otros: 0, resultado: 0 };
+  const tot = { clientes: 0, ingreso: 0, marketing: 0, marketingVivo: 0, marketingManual: 0, otros: 0, resultado: 0 };
+  // Que parte de la pauta entra sola de Meta y que parte va cargada a mano. Una
+  // cifra a mano al lado de las vivas, sin marca, parece fresca y no lo es: el
+  // collar es el caso real (cuenta fuera del portafolio y desactivada el
+  // 27-nov-2026), su gasto no crece y el consolidado lo sigue sumando.
+  const pautaAMano = [];
   for (const p of base.productos) {
     let ex = { n: 0, neto: 0 };
     for (const c of _sideClaves(p)) {
@@ -1856,6 +1861,12 @@ function _sideArmar(base, ventas, hoy, meta) {
     tot.clientes += clientes;
     tot.ingreso = _side2(tot.ingreso + ingreso);
     tot.marketing = _side2(tot.marketing + marketing);
+    if (marketingVivo) tot.marketingVivo = _side2(tot.marketingVivo + marketing);
+    else {
+      tot.marketingManual = _side2(tot.marketingManual + marketing);
+      // Sin gasto no hay nada que avisar: avisar de un cero es ruido.
+      if (marketing > 0) pautaAMano.push({ id: p.id, nombre: p.nombre, nota: p.pautaNota || '' });
+    }
     tot.otros = _side2(tot.otros + otros);
   }
   tot.resultado = _side2(tot.ingreso - tot.marketing - tot.otros);
@@ -1864,6 +1875,7 @@ function _sideArmar(base, ventas, hoy, meta) {
     relojes: _sideRelojes(base, productos, hoy || _hoyBolivia()),
     meta: mEstado,
     totales: tot,
+    pautaAMano: pautaAMano,
     sinUbicar: sinUbicar,
     ventasHotmart: (ventas || []).length,
     servido: new Date().toISOString(),

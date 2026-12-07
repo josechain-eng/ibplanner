@@ -797,3 +797,138 @@ test('la pantalla usa el estilo de la app, no una paleta propia', () => {
     assert.ok(cuerpo.indexOf(viejo) < 0, 'quedo un color o fuente propia: ' + viejo);
   }
 });
+
+// ── de donde sale la pauta: vivo vs cargado a mano ─────────────────────────
+// 7-dic-2026: la cuenta publicitaria del collar quedo fuera del portafolio y
+// Meta la desactivo el 27-nov. Su gasto va a mano y no crece. El tablero la
+// sigue consolidando (Pepe lo pidio asi), pero una cifra a mano metida al lado
+// de las vivas, sin marca, es un dato que parece fresco y no lo es.
+
+test('los totales dicen cuanta pauta entra sola y cuanta va a mano', async () => {
+  const kv = mundo4({ side_meta: META_OK });
+  const d = await conReloj(HOY27, () => leerSide(kv));
+  assert.equal(d.totales.marketingVivo, 91.54, 'lo de dormir entra solo');
+  assert.equal(d.totales.marketingManual, 38.35, 'lo del collar va a mano');
+  // Cada parte ya viene redondeada a centavos; la suma cruda arrastra ruido de
+  // coma flotante (129.89000000000001), asi que se compara al centavo.
+  assert.equal(Math.round((d.totales.marketingVivo + d.totales.marketingManual) * 100) / 100,
+               d.totales.marketing, 'las dos partes tienen que sumar el total que se muestra');
+});
+
+test('sin ninguna lectura de Meta, toda la pauta queda marcada como a mano', async () => {
+  const kv = mundo4();
+  const d = await conReloj(HOY27, () => leerSide(kv));
+  assert.equal(d.totales.marketingVivo, 0);
+  assert.equal(d.totales.marketingManual, 180.31, '141,96 + 38,35');
+});
+
+test('pautaAMano nombra el producto y explica por que, con la nota de la base', async () => {
+  const base = JSON.parse(JSON.stringify(BASE4));
+  base.productos[1].pautaNota = 'Cuenta desactivada por Meta el 27-nov-2026.';
+  const kv = kvConLista({
+    ['data:' + KEY]: JSON.stringify({ _cloudSaveTime: 1 }),
+    side_base: JSON.stringify(base),
+    side_meta: META_OK,
+  });
+  const d = await conReloj(HOY27, () => leerSide(kv));
+  assert.equal(d.pautaAMano.length, 1, 'solo el collar va a mano');
+  assert.equal(d.pautaAMano[0].id, 'collar');
+  assert.equal(d.pautaAMano[0].nombre, 'Collar');
+  assert.equal(d.pautaAMano[0].nota, 'Cuenta desactivada por Meta el 27-nov-2026.');
+});
+
+test('un producto sin pauta no entra en pautaAMano: no hay nada que avisar', async () => {
+  const kv = kvConLista({
+    ['data:' + KEY]: JSON.stringify({ _cloudSaveTime: 1 }),
+    side_base: JSON.stringify({ productos: [
+      { id: 'cuaderno', nombre: 'Cuaderno', linea: 'digital', marketing: 0, otros: 0.91,
+        dejaPorVenta: 5, ventasBase: 0, ingresoBase: 0 },
+    ] }),
+    side_meta: META_OK,
+  });
+  const d = await conReloj(HOY27, () => leerSide(kv));
+  assert.deepEqual(d.pautaAMano, []);
+});
+
+// ── el aviso que ve Pepe en la pantalla ────────────────────────────────────
+// `_lbpSidePauta` decide que se dice. Se saca del HTML y se corre suelta: lo
+// que importa es cual aviso elige, y eso una prueba de texto no lo mide.
+
+function _fuenteFn(nombre) {
+  const marca = 'window.' + nombre + ' = function';
+  const i = html.indexOf(marca);
+  assert.ok(i > 0, 'no encuentro ' + nombre + ' en el HTML');
+  let j = html.indexOf('{', i), prof = 0, fin = -1;
+  for (let k = j; k < html.length; k++) {
+    if (html[k] === '{') prof++;
+    else if (html[k] === '}') { prof--; if (prof === 0) { fin = k; break; } }
+  }
+  assert.ok(fin > 0, nombre + ' no cierra');
+  return html.slice(i + ('window.' + nombre + ' = ').length, fin + 1);
+}
+function _sidePauta() {
+  const window = {};
+  eval('window.' + '_lbpSidePauta = ' + _fuenteFn('_lbpSidePauta') + ';');
+  return window._lbpSidePauta;
+}
+
+const META_FRESCA = { hay: true, completo: true, viejo: false };
+
+test('la pantalla separa la pauta viva de la cargada a mano', () => {
+  const r = _sidePauta()({ totales: { marketing: 129.89, marketingVivo: 91.54, marketingManual: 38.35 },
+                           meta: META_FRESCA, pautaAMano: [{ id: 'collar', nombre: 'Collar', nota: 'x' }] });
+  assert.equal(r.vivo, 91.54);
+  assert.equal(r.manual, 38.35);
+  assert.equal(r.aMano.length, 1);
+});
+
+test('si la lectura de Meta esta vieja, la pantalla lo dice', () => {
+  const r = _sidePauta()({ totales: { marketingVivo: 91.54, marketingManual: 0 },
+                           meta: { hay: true, completo: true, viejo: true } });
+  assert.match(r.aviso, /atrasad|vieja|horas/i, 'tiene que avisar que el gasto vivo puede estar atrasado');
+});
+
+test('si una cuenta de Meta no contesto, la pantalla lo dice', () => {
+  const r = _sidePauta()({ totales: { marketingVivo: 91.54, marketingManual: 38.35 },
+                           meta: { hay: true, completo: false, viejo: false } });
+  assert.match(r.aviso, /cuenta/i, 'tiene que decir que una cuenta no contesto');
+});
+
+test('si no hay ninguna lectura de Meta, la pantalla lo dice', () => {
+  const r = _sidePauta()({ totales: { marketingVivo: 0, marketingManual: 180.31 },
+                           meta: { hay: false, completo: false, viejo: false } });
+  assert.match(r.aviso, /a mano|ninguna lectura/i);
+});
+
+test('sin lectura de Meta pero sin pauta gastada tampoco hay nada que avisar', () => {
+  // Un tablero recien arrancado, sin un peso de pauta: avisar de que "todo esta
+  // a mano" cuando no hay nada cargado es ruido, y el ruido tapa los avisos de
+  // verdad.
+  const r = _sidePauta()({ totales: { marketingVivo: 0, marketingManual: 0 },
+                           meta: { hay: false, completo: false, viejo: false } });
+  assert.equal(r.aviso, '');
+});
+
+test('con la lectura fresca y completa no se inventa un aviso', () => {
+  const r = _sidePauta()({ totales: { marketingVivo: 91.54, marketingManual: 38.35 }, meta: META_FRESCA });
+  assert.equal(r.aviso, '', 'un aviso que sale siempre deja de avisar');
+});
+
+test('la pantalla muestra las dos cifras y las notas de lo que va a mano', () => {
+  const i = html.indexOf('var SIDE_LINEAS');
+  const cuerpo = html.slice(i, html.indexOf('var SearchScreen'));
+  // Se exige el sitio EXACTO de la llamada, con su guarda. Buscar solo el
+  // nombre no alcanza: cambiar `pauta.aMano.length ?` por `false ?` deja el
+  // nombre escrito mas abajo y la prueba pasaria con la lista apagada.
+  for (const trozo of [
+    'var pauta = window._lbpSidePauta(d);',
+    'pauta.manual > 0',
+    '_sideUSD(pauta.vivo)',
+    '_sideUSD(pauta.manual)',
+    "pauta.aviso ? _sideH('div', { key: 'av'",
+    "pauta.aMano.length ? _sideH('div', { key: 'am'",
+    'pauta.aMano.map(',
+  ]) {
+    assert.ok(cuerpo.indexOf(trozo) > 0, 'falta en la pantalla: ' + trozo);
+  }
+});
