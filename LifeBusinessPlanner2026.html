@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '5.93';
+  window.LBP_VERSION = '5.94';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -2486,6 +2486,20 @@ window._lbpSort = function(list, dir) {
     return dir === 'old' ? -delta : delta;
   });
   return arr;
+};
+// Reuniones en pestanas: Todas / Vigentes / Archivadas. Lo pasado se archiva
+// solo, para no verlo junto a lo que viene. 'hoy' entra por parametro: la
+// fecha local la calcula quien llama (nunca toISOString, Bolivia es UTC-4).
+window._lbpReunionesPorPestana = function(reuniones, pestana, hoy) {
+  var lista = reuniones || [];
+  var vigentes = lista.filter(function(m) { return m.date >= hoy; });
+  var archivadas = lista.filter(function(m) { return m.date < hoy; });
+  return {
+    vigentes: pestana === 'archivadas' ? [] : vigentes,
+    archivadas: pestana === 'vigentes' ? [] : archivadas,
+    // Los contadores son del total, no de la pestana abierta.
+    totales: { vigentes: vigentes.length, archivadas: archivadas.length, todas: lista.length }
+  };
 };
 // Estado del orden, recordado por pantalla
 var useSortPref = function(clave) {
@@ -10356,6 +10370,10 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
   var _useStateMAI = useState(null), _useStateMAI2 = _slicedToArray(_useStateMAI,2), mAlarmItem = _useStateMAI2[0], setMAlarmItem = _useStateMAI2[1];
   var _useStateMAF = useState(defaultAlarm()), _useStateMAF2 = _slicedToArray(_useStateMAF,2), mAlarmForm = _useStateMAF2[0], setMAlarmForm = _useStateMAF2[1];
   var _useStateMHL = useState(null), _useStateMHLA = _slicedToArray(_useStateMHL, 2), mHighlight = _useStateMHLA[0], setMHighlight = _useStateMHLA[1];
+  var _mTabS = useState(function() {
+    try { return localStorage.getItem('lbp_meet_tab') || 'vigentes'; } catch(e) { return 'vigentes'; }
+  }), _mTabA = _slicedToArray(_mTabS, 2), mTab = _mTabA[0], _setMTabRaw = _mTabA[1];
+  var setMTab = function(v) { _setMTabRaw(v); try { localStorage.setItem('lbp_meet_tab', v); } catch(e) {} };
   var _meAI1=useState(false),_meAI2=_slicedToArray(_meAI1,2),meAiLoad=_meAI2[0],setMeAiLoad=_meAI2[1];
   var _meAI3=useState(null),_meAI4=_slicedToArray(_meAI3,2),meAiTasks=_meAI4[0],setMeAiTasks=_meAI4[1];
   var _meAI5=useState([]),_meAI6=_slicedToArray(_meAI5,2),meAiSel=_meAI6[0],setMeAiSel=_meAI6[1];
@@ -10417,9 +10435,12 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
     return m.date < today();
   });
   var _mTodayStr = (function(){ var d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); })();
-  var displayUpcoming = mHighlight === 'today' ? meetings.filter(function(m){ return m.date === _mTodayStr; }) : upcoming;
-  var displayPast = mHighlight === 'today' ? [] : past;
+  var _mRep = window._lbpReunionesPorPestana(meetings, mTab, today());
+  var displayUpcoming = mHighlight === 'today' ? meetings.filter(function(m){ return m.date === _mTodayStr; }) : _mRep.vigentes;
+  var displayPast = mHighlight === 'today' ? [] : _mRep.archivadas;
   var displayEmpty = mHighlight === 'today' ? false : meetings.length === 0;
+  // Hay reuniones, pero ninguna en esta pestana: decirlo, no dejar la pagina muda.
+  var displayTabEmpty = !mHighlight && meetings.length > 0 && displayUpcoming.length === 0 && displayPast.length === 0;
   var save = function save() {
     if (!form.title) return;
     var _savedM;
@@ -10592,6 +10613,19 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
       /*#__PURE__*/React.createElement("span", {style:{fontSize:12,fontWeight:700,color:'#60A5FA'}}, "\uD83D\uDCC5 Showing: Today's Meetings"),
       /*#__PURE__*/React.createElement("button", {onClick:function(){setMHighlight(null);},style:{background:'none',border:'none',color:'var(--text-dim)',cursor:'pointer',fontSize:16,lineHeight:1,padding:'0 2px'}}, '\xd7')
     ),
+    !mHighlight && /*#__PURE__*/React.createElement("div", {
+      className: "tabs",
+      style: { padding: 0, marginBottom: 12 }
+    }, [['todas', 'Todas', _mRep.totales.todas], ['vigentes', 'Vigentes', _mRep.totales.vigentes], ['archivadas', 'Archivadas', _mRep.totales.archivadas]].map(function(t) {
+      return /*#__PURE__*/React.createElement("div", {
+        key: t[0],
+        className: "tab " + (mTab === t[0] ? 'active' : ''),
+        onClick: function() { setMTab(t[0]); }
+      }, t[1] + ' (' + t[2] + ')');
+    })),
+    displayTabEmpty && /*#__PURE__*/React.createElement("div", {
+      style: { color: 'var(--text-muted)', fontSize: 13, padding: '18px 2px' }
+    }, mTab === 'archivadas' ? 'No hay reuniones archivadas.' : 'No hay reuniones vigentes.'),
     displayUpcoming.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "section-title"
   }, mHighlight==='today'?"Today (":"Upcoming (", displayUpcoming.length, ")"), displayUpcoming.map(function (m) {
