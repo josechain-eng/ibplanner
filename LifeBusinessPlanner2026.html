@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '5.94';
+  window.LBP_VERSION = '5.95';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -522,6 +522,69 @@
     });
   };
 
+  // -- Cumpleanos y aniversarios no son reuniones (7-dic-2026) --------------
+  // Vienen del Google Calendar de Pepe, ocupan el dia entero y la ventana de
+  // importacion es de 60 dias: mezclados con las reuniones tapaban la lista con
+  // dos meses de anticipacion. Salen a una tira aparte.
+  window._lbpEsEfemeride = function(m) {
+    if (!m) return false;
+    var t = String(m.title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (!/cumplea|cumple\b|aniversario|birthday|bday/.test(t)) return false;
+    // Tiene que ocupar el dia entero. Una reunion DE VERDAD sobre un aniversario,
+    // con su hora de 15 a 16, se queda donde esta.
+    var min = function(h) {
+      var x = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(h || ''));
+      return x ? Number(x[1]) * 60 + Number(x[2]) : null;
+    };
+    var ini = min(m.startTime), fin = min(m.endTime);
+    if (ini === null) return false;
+    if (ini === 0 && (fin === 0 || fin === null)) return true;
+    return fin !== null && (fin - ini) >= 720;
+  };
+  // Dia + nombre. El id de Google NO alcanza: en su calendario el mismo
+  // cumpleanos existe dos veces, con ids distintos y dos formatos de titulo
+  // ("Chelo - Cumpleanos", de 2024, y "Cumpleanos de Chelo", de 2023).
+  window._lbpClaveEfemeride = function(m) {
+    var t = String((m && m.title) || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .replace(/cumpleanos|cumpleano|cumples|cumple|aniversarios|aniversario|birthdays|birthday|bday/g, ' ')
+      .replace(/[^a-z0-9 ]/g, ' ')
+      .replace(/\b(de|del|la|el|of|the)\b/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    return String((m && m.date) || '') + '|' + t;
+  };
+  // "2027-01-30" -> "30 ene". Se arma con las partes del texto: pasarlo por Date
+  // lo correria un dia, que es la trampa de siempre (Bolivia es UTC-4).
+  window._lbpFechaCorta = function(iso) {
+    var x = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!x) return String(iso || '');
+    var MES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+    var mes = MES[Number(x[2]) - 1];
+    return mes ? (Number(x[3]) + ' ' + mes) : String(iso);
+  };
+  // La guardia del import de Google: ya esta ese cumpleanos en la lista?
+  // Solo mira efemerides; dos reuniones de verdad el mismo dia con el mismo
+  // titulo son dos reuniones y las dos tienen que entrar.
+  window._lbpEfemerideRepetida = function(lista, cand) {
+    if (!window._lbpEsEfemeride(cand)) return false;
+    var k = window._lbpClaveEfemeride(cand);
+    return (lista || []).some(function(m) {
+      return window._lbpEsEfemeride(m) && window._lbpClaveEfemeride(m) === k;
+    });
+  };
+  // Devuelve las reuniones por un lado y las efemerides por otro, ya juntadas.
+  window._lbpPartirReuniones = function(meetings) {
+    var reuniones = [], efemerides = [], vistas = {};
+    (meetings || []).forEach(function(m) {
+      if (!window._lbpEsEfemeride(m)) { reuniones.push(m); return; }
+      var k = window._lbpClaveEfemeride(m);
+      if (vistas[k]) return;
+      vistas[k] = true;
+      efemerides.push(m);
+    });
+    efemerides.sort(function(a, b) { return String(a.date || '').localeCompare(String(b.date || '')); });
+    return { reuniones: reuniones, efemerides: efemerides };
+  };
+
   window._gcalPull = function(setDataFn) {
     window._gcalEnsureToken(function(token) {
       if (!token || typeof setDataFn !== 'function') return;
@@ -550,6 +613,10 @@
               var startDate = ev.start.date || (ev.start.dateTime || '').slice(0, 10);
               var startTime = ev.start.dateTime ? ev.start.dateTime.slice(11, 16) : '00:00';
               var endTime = ev.end && ev.end.dateTime ? ev.end.dateTime.slice(11, 16) : startTime;
+              // Un cumpleanos que ya esta no entra de nuevo aunque Google lo
+              // tenga dos veces: si no, son dos avisos el mismo dia.
+              var _cand = { title: ev.summary || '(No title)', date: startDate, startTime: startTime, endTime: endTime };
+              if (window._lbpEfemerideRepetida(existing, _cand)) return;
               existing.push({
                 id: 'gcal_' + ev.id.replace(/[^a-z0-9]/gi,''),
                 gcalEventId: ev.id,
@@ -10374,6 +10441,7 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
     try { return localStorage.getItem('lbp_meet_tab') || 'vigentes'; } catch(e) { return 'vigentes'; }
   }), _mTabA = _slicedToArray(_mTabS, 2), mTab = _mTabA[0], _setMTabRaw = _mTabA[1];
   var setMTab = function(v) { _setMTabRaw(v); try { localStorage.setItem('lbp_meet_tab', v); } catch(e) {} };
+  var _efeS = useState(false), _efeA = _slicedToArray(_efeS, 2), efeOpen = _efeA[0], setEfeOpen = _efeA[1];
   var _meAI1=useState(false),_meAI2=_slicedToArray(_meAI1,2),meAiLoad=_meAI2[0],setMeAiLoad=_meAI2[1];
   var _meAI3=useState(null),_meAI4=_slicedToArray(_meAI3,2),meAiTasks=_meAI4[0],setMeAiTasks=_meAI4[1];
   var _meAI5=useState([]),_meAI6=_slicedToArray(_meAI5,2),meAiSel=_meAI6[0],setMeAiSel=_meAI6[1];
@@ -10435,12 +10503,16 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
     return m.date < today();
   });
   var _mTodayStr = (function(){ var d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); })();
-  var _mRep = window._lbpReunionesPorPestana(meetings, mTab, today());
-  var displayUpcoming = mHighlight === 'today' ? meetings.filter(function(m){ return m.date === _mTodayStr; }) : _mRep.vigentes;
+  // Los cumpleanos salen ANTES de repartir: si no, los ya pasados llenarian
+  // Archivadas y los de enero seguirian tapando Vigentes.
+  var _mPart = window._lbpPartirReuniones(meetings);
+  var _mRep = window._lbpReunionesPorPestana(_mPart.reuniones, mTab, today());
+  var _mEfem = _mPart.efemerides.filter(function(m){ return m.date >= today(); });
+  var displayUpcoming = mHighlight === 'today' ? _mPart.reuniones.filter(function(m){ return m.date === _mTodayStr; }) : _mRep.vigentes;
   var displayPast = mHighlight === 'today' ? [] : _mRep.archivadas;
-  var displayEmpty = mHighlight === 'today' ? false : meetings.length === 0;
+  var displayEmpty = mHighlight === 'today' ? false : _mPart.reuniones.length === 0;
   // Hay reuniones, pero ninguna en esta pestana: decirlo, no dejar la pagina muda.
-  var displayTabEmpty = !mHighlight && meetings.length > 0 && displayUpcoming.length === 0 && displayPast.length === 0;
+  var displayTabEmpty = !mHighlight && _mPart.reuniones.length > 0 && displayUpcoming.length === 0 && displayPast.length === 0;
   var save = function save() {
     if (!form.title) return;
     var _savedM;
@@ -10612,6 +10684,29 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
     mHighlight === 'today' && /*#__PURE__*/React.createElement("div", {style:{display:'flex',alignItems:'center',justifyContent:'space-between',background:'rgba(96,165,250,.15)',border:'1px solid rgba(96,165,250,.4)',borderRadius:10,padding:'8px 12px',marginBottom:10}},
       /*#__PURE__*/React.createElement("span", {style:{fontSize:12,fontWeight:700,color:'#60A5FA'}}, "\uD83D\uDCC5 Showing: Today's Meetings"),
       /*#__PURE__*/React.createElement("button", {onClick:function(){setMHighlight(null);},style:{background:'none',border:'none',color:'var(--text-dim)',cursor:'pointer',fontSize:16,lineHeight:1,padding:'0 2px'}}, '\xd7')
+    ),
+    _mEfem.length > 0 && /*#__PURE__*/React.createElement("div", {
+      className: "card",
+      style: { padding: '10px 12px', marginBottom: 12 }
+    },
+      /*#__PURE__*/React.createElement("div", {
+        style: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' },
+        onClick: function() { setEfeOpen(!efeOpen); }
+      },
+        /*#__PURE__*/React.createElement("span", { style: { fontSize: 13, fontWeight: 700, color: 'var(--text-dim)' } },
+          "\uD83C\uDF82 Cumplea\u00f1os y aniversarios (" + _mEfem.length + ")"),
+        /*#__PURE__*/React.createElement("span", { style: { marginLeft: 'auto', color: 'var(--text-muted)', fontSize: 11 } },
+          efeOpen ? "\u25B2" : "\u25BC")
+      ),
+      /*#__PURE__*/React.createElement("div", { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 } },
+        (efeOpen ? _mEfem : _mEfem.slice(0, 3)).map(function(m) {
+          return /*#__PURE__*/React.createElement("span", { key: m.id, className: "chip" },
+            window._lbpFechaCorta(m.date) + " \u00b7 " + (m.title || ''));
+        }),
+        !efeOpen && _mEfem.length > 3 && /*#__PURE__*/React.createElement("span", {
+          style: { fontSize: 11, color: 'var(--text-muted)', alignSelf: 'center' }
+        }, "+" + (_mEfem.length - 3) + " m\u00e1s")
+      )
     ),
     !mHighlight && /*#__PURE__*/React.createElement("div", {
       className: "tabs",
