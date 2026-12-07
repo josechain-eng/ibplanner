@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '5.96';
+  window.LBP_VERSION = '5.97';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -20121,7 +20121,8 @@ function SideScreen(_ref_side) {
   // La fila de pauta se arma con el gasto VIVO de cada linea. Si viniera escrita
   // en la base quedaria vieja apenas Meta empiece a entrar solo, y el tablero se
   // contradiria consigo mismo.
-  var filaPauta = ['Pauta en Meta'].concat(lineas.map(function (L) {
+  // 'Pauta' a secas, no 'Pauta en Meta': del collar, US$ 8,92 son de Google.
+  var filaPauta = ['Pauta'].concat(lineas.map(function (L) {
     var n = 0;
     prods.forEach(function (p) { if (p.linea === L) n += Number(p.marketing) || 0; });
     return _sideNum(n);
