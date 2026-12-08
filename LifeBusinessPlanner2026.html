@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '5.97';
+  window.LBP_VERSION = '5.98';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -10401,6 +10401,18 @@ var meetingAlarmDefault = function meetingAlarmDefault(date, startTime) {
   }
   return alarm;
 };
+
+// Que alarma lleva una reunion DICTADA (8-dic-2026).
+// Antes usaba `mkAlarm` pelado: sin `alarmDateTime` devolvia la alarma apagada
+// y la reunion quedaba muda. El formulario a mano ya pone `meetingAlarmDefault`
+// (1 hora antes, y otro aviso 30 min antes) y lo de Google Calendar pone
+// `_alarmaReunionGcal`: el dictado era la unica puerta sin aviso. Lo que Pepe
+// dicte gana; si no dicto nada, vale la regla de la app.
+window._lbpAlarmaReunionDictada = function (datos, mkAlarm) {
+  var v = datos || {};
+  if (v.alarmDateTime) return mkAlarm(v.alarmDateTime, v.alarmRecurrence);
+  return meetingAlarmDefault(v.date || '', v.startTime || '');
+};
 var defaultSubtaskForm = function defaultSubtaskForm() {
   return {
     title: '', description: '', status: 'INBOX', priority: 'MEDIUM',
@@ -19321,7 +19333,7 @@ var VoiceAssistant = function VoiceAssistant(props) {
         add.meetings.push({ id:uid(), title:v.title||'(sin título)', date:v.date||'',
           startTime:v.startTime||'', endTime:v.endTime||'', location:v.location||'',
           notes:v.notes||'', agenda:'', status:'SCHEDULED', isOnline:false, contact:'',
-          clientId:findClient(v.clientName), alarm:mkAlarm(v.alarmDateTime, v.alarmRecurrence),
+          clientId:findClient(v.clientName), alarm:window._lbpAlarmaReunionDictada(v, mkAlarm),
           createdAt:ts, updatedAt:ts });
       } else if (a.tipo === 'project') {
         add.projects.push({ id:uid(), name:v.name||'(sin nombre)', description:mkDescripcion(v.description, v.checklist),
