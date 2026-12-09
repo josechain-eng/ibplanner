@@ -58,7 +58,7 @@ function entorno(o) {
     llamadasModelo++;
     const cuerpo = JSON.parse(String(init.body));
     const user = cuerpo.messages[0].content;
-    cuerposModelo.push({ system: cuerpo.system, user });
+    cuerposModelo.push({ system: cuerpo.system, user, temperature: cuerpo.temperature, hayTemp: 'temperature' in cuerpo });
     if (o.modeloCae) return new Response('no', { status: 500 });
     const lista = [...user.matchAll(/### HILO n=(\d+) ref=(\S+)/g)].map(m => ({ n: Number(m[1]), ref: m[2] }));
     const r = responder({ hilos: lista, cuerpo: user });
@@ -649,4 +649,29 @@ test('los hechos si pueden citar una pregunta, y el asunto tambien se filtra par
 
 test('no queda una lista blanca de decoracion: DU_CAMPOS no existe', () => {
   assert.doesNotMatch(SRC, /DU_CAMPOS/);
+});
+
+
+// ---------- ronda 3: temperatura 0 solo en el analisis de despachos ----------
+test('el analisis de despachos pide temperatura 0 en cada tanda', async () => {
+  const env = entorno({ hilos: Array.from({ length: 12 }, (_, i) => hilo('CMI' + (200 + i))) });
+  await llamar(env);
+  assert.ok(cuerposModelo.length >= 2, 'el caso necesita mas de una tanda');
+  for (const c of cuerposModelo) { assert.equal(c.hayTemp, true); assert.strictEqual(c.temperature, 0); }
+});
+
+test('callClaude: sin el parametro nuevo el cuerpo NO lleva temperature (chat, documentos, briefing no cambian)', async () => {
+  const a = SRC.indexOf('async function callClaude(');
+  const b = SRC.indexOf('async function sendSmartNotif(');
+  assert.ok(a > -1 && b > a);
+  const callClaude = new Function('fetch', SRC.slice(a, b) + '\nreturn callClaude;');
+  const cuerpos = [];
+  const fakeFetch = async (u, init) => { cuerpos.push(JSON.parse(init.body)); return new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }), { status: 200 }); };
+  const cc = callClaude(fakeFetch);
+  await cc({ ANTHROPIC_API_KEY: 'x' }, [{ role: 'user', content: 'a' }], 's', 100);
+  await cc({ ANTHROPIC_API_KEY: 'x' }, [{ role: 'user', content: 'a' }], 's', 100, {});
+  await cc({ ANTHROPIC_API_KEY: 'x' }, [{ role: 'user', content: 'a' }], 's', 100, {}, 0);
+  assert.equal('temperature' in cuerpos[0], false);
+  assert.equal('temperature' in cuerpos[1], false);
+  assert.strictEqual(cuerpos[2].temperature, 0);
 });

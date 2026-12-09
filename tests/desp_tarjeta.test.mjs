@@ -712,7 +712,7 @@ test('una respuesta mal formada (asunto objeto, citas null o sin texto) no rompe
     let a;
     assert.doesNotThrow(() => { a = render(d, ['', [Object.assign({ id: 'z', porque: '', operacion: '', forzar: false, incluir: true }, crudo)], '', null]); });
     arbolSano(a);
-    assert.ok(a === null || textos(a).some(x => x.includes('No pude interpretar')) || nodos(a).length > 0);
+    assert.notEqual(a, null, 'un item con el id ya dado se pinta (incluir:true y sin nada ya aplicado)');
   }
 });
 
@@ -840,7 +840,8 @@ test('_despVieja: mas de 3 horas desde el analisis del SERVIDOR; sin marca valid
   assert.equal(v({ calculadoEl: iso(AHORA - 3600000) }, AHORA, null), false);
   assert.equal(v({ calculadoEl: iso(AHORA + 3600000) }, AHORA, null), false, 'una marca del futuro no es vieja');
   assert.equal(v({ calculadoEl: iso(AHORA - 3600000) }, AHORA, AHORA - 10 * H3), false, 'manda la del servidor, no la local');
-  assert.equal(v({ calculadoEl: iso(AHORA - 5 * H3) }, AHORA, AHORA - 1000), true, 'manda la del servidor, no la local');
+  assert.equal(v({ calculadoEl: iso(AHORA - 5 * H3) }, AHORA, AHORA - 1000), false, 'gana la mas reciente: una lectura local fresca (p. ej. tras una tanda caida) cuenta');
+  assert.equal(v({ calculadoEl: iso(AHORA - 5 * H3) }, AHORA, AHORA - 6 * H3), true, 'las dos viejas: vieja');
   for (const mala of [undefined, null, '', 'ayer', 12345, {}]) {
     assert.equal(v({ calculadoEl: mala }, AHORA, AHORA - H3 - 1), true, 'marca ilegible: cae a la local (' + JSON.stringify(mala) + ')');
     assert.equal(v({ calculadoEl: mala }, AHORA, AHORA - 1000), false);
@@ -935,5 +936,64 @@ test('con marca del servidor no se toca la hora local', async () => {
   const almacen = {};
   const m = montar(datos(), ['cargando'], { ahora: AHORA, almacen, respuesta: respuestaCon(iso(AHORA - 1000)) });
   m.efectos[0](); await espera();
+  assert.deepEqual(almacen, {});
+});
+
+
+// =========================== RONDA 3 ===========================
+test('el id incluye el importId: otro despacho, o con/sin vinculo, es OTRA propuesta; el porque no cuenta', () => {
+  const base = win._despItemId(hilo());
+  const con = (importId) => hilo({ vinculo: { importId, porque: 'x' } });
+  assert.notEqual(win._despItemId(con('imp_2')), base, 'otro importId');
+  assert.notEqual(win._despItemId(hilo({ vinculo: null })), base, 'sin vinculo');
+  assert.notEqual(win._despItemId(hilo({ vinculo: { porque: 'solo texto' } })), base, 'vinculo sin importId');
+  assert.notEqual(win._despItemId(hilo({ vinculo: null })), win._despItemId(con('imp_2')));
+  assert.equal(win._despItemId(hilo({ vinculo: { importId: 'imp_1', porque: 'otro motivo' } })), base, 'el porque es texto del modelo, no contenido');
+  assert.notEqual(win._despItemId(hilo({ vinculo: { importId: '' } })), win._despItemId(hilo({ vinculo: null })), 'texto vacio no es "sin vinculo"');
+  assert.notEqual(win._despItemId(hilo({ vinculo: { importId: ['imp_1'] } })), base, 'un importId que no es texto no se confunde con el valido');
+});
+
+test('escenario: se descarta un vinculo mal adivinado a imp_1; el correcto (imp_2) vuelve a preguntar', () => {
+  const malo = win._despItems(res(hilo()), datos(), HOY)[0];
+  const decididas = win._mktAplicar([], malo.id, 'descartada', '', 1);
+  const d = datos({ imports: [impBase(), impBase({ id: 'imp_2' })] });
+  const bueno = win._despItems(res(hilo({ vinculo: { importId: 'imp_2', porque: 'el bueno' } })), d, HOY);
+  assert.equal(win._tpFiltrar(bueno, decididas).length, 1, 'la propuesta a otro despacho no queda silenciada');
+  assert.equal(win._tpFiltrar(win._despItems(res(hilo()), d, HOY), decididas).length, 0, 'la misma sigue descartada');
+});
+
+test('la huella de los campos no se confunde por separadores ni por tipo', () => {
+  const id = (campos) => win._despItemId(hilo({ campos }));
+  assert.notEqual(id({ a: '1\nb=2' }), id({ a: '1', b: '2' }));
+  assert.notEqual(id({ a: null }), id({ a: 'null' }));
+  assert.notEqual(id({ a: [1, 2] }), id({ a: '1,2' }));
+  assert.notEqual(id({ a: { x: 1 } }), id({ a: { y: 1 } }));
+  assert.notEqual(id({ a: 1 }), id({ a: '1' }), 'numero y texto');
+  assert.equal(id({ b: '2', a: '1' }), id({ a: '1', b: '2' }), 'el orden de las claves sigue sin contar');
+});
+
+const respFallo = (viejo) => (u) => urlRefresh(u)
+  ? Object.assign(res(hilo()), { calculadoEl: iso(AHORA), fallos: 1, tandas: 2 })
+  : respuestaCon(iso(viejo));
+test('tanda fallida: la lectura queda anotada en el dispositivo y la proxima apertura NO vuelve a analizar', async () => {
+  const almacen = {};
+  const viejo = AHORA - 9 * H3;
+  const m1 = montar(datos(), ['cargando'], { ahora: AHORA, almacen, respuesta: respFallo(viejo) });
+  m1.efectos[0](); await espera();
+  assert.equal(m1.fetches.length, 2);
+  assert.equal(almacen.lbp_desp_leido, String(AHORA), 'se anota aunque el servidor trajo marca');
+  const m2 = montar(datos(), ['cargando'], { ahora: AHORA + 3600000, almacen, respuesta: respFallo(viejo) });
+  m2.efectos[0](); await espera();
+  assert.equal(m2.fetches.length, 1, 'dentro de las 3 h del ultimo intento: sin re-analisis');
+  const m3 = montar(datos(), ['cargando'], { ahora: AHORA + H3 + 1000, almacen, respuesta: respFallo(viejo) });
+  m3.efectos[0](); await espera();
+  assert.equal(m3.fetches.length, 2, 'pasadas las 3 h reintenta');
+});
+
+test('una lectura limpia con marca del servidor sigue sin tocar la hora local', async () => {
+  const almacen = {};
+  const m = montar(datos(), ['cargando'], { ahora: AHORA, almacen, respuesta: (u) => Object.assign(respuestaCon(iso(AHORA - 9 * H3)), urlRefresh(u) ? { calculadoEl: iso(AHORA), fallos: 0 } : {}) });
+  m.efectos[0](); await espera();
+  assert.equal(m.fetches.length, 2);
   assert.deepEqual(almacen, {});
 });

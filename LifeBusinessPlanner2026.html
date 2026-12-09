@@ -3118,18 +3118,24 @@ window._despItemId = function(h){
   var o = (h && typeof h === 'object') ? h : {};
   var ref = typeof o.ref === 'string' ? o.ref : '';
   var cs = (o.campos && typeof o.campos === 'object' && !Array.isArray(o.campos)) ? o.campos : {};
-  var ck = Object.keys(cs).sort().map(function(k){ return k + '=' + String(cs[k]); });
+  var ck = Object.keys(cs).sort().map(function(k){ return JSON.stringify([k, cs[k]]); });
+  // el despacho sobre el que se escribe es parte del contenido: otro importId (o ninguno) es otra propuesta
+  var vin = (o.vinculo && typeof o.vinculo === 'object') ? o.vinculo : null;
+  var imp = JSON.stringify(vin && typeof vin.importId === 'string' ? vin.importId : null);
   var hs = (Array.isArray(o.hechos) ? o.hechos : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); })
     .map(function(x){ return window._despHechoId(ref, x.msgId !== undefined ? x.msgId : x.id, x.texto); }).sort();
-  return ref + '|' + window._despHash(ck.join('\n') + '\u0001' + hs.join('\n'));
+  return ref + '|' + window._despHash(ck.join('\n') + '\u0001' + hs.join('\n') + '\u0001' + imp);
 };
 // Una lectura es VIEJA si se analizo hace mas de 3 horas. La hora buena es la del servidor
-// (`calculadoEl`, cuando analizo; la comparten todos los dispositivos). Si no viene (worker sin
-// actualizar) se usa la hora local de la ultima lectura de este dispositivo; sin ninguna de las
-// dos no se sabe la edad y no se relee. Cada relectura cuesta un analisis del modelo.
+// (`calculadoEl`, cuando analizo; la comparten todos los dispositivos) y la local es la del ultimo
+// intento de ESTE dispositivo (se anota si no hay hora del servidor o si hubo tandas caidas); cuenta
+// la mas reciente de las dos. Sin ninguna no se sabe la edad y no se relee. Cada relectura cuesta un analisis del modelo.
 window._despVieja = function(res, ahora, localMs){
-  var m = (res && typeof res.calculadoEl === 'string') ? Date.parse(res.calculadoEl) : NaN;
-  if (!isFinite(m)) m = (typeof localMs === 'number' && isFinite(localMs)) ? localMs : NaN;
+  var s = (res && typeof res.calculadoEl === 'string') ? Date.parse(res.calculadoEl) : NaN;
+  var l = (typeof localMs === 'number' && isFinite(localMs)) ? localMs : NaN;
+  // gana la mas reciente: una tanda caida no se cachea en el servidor (su marca queda vieja),
+  // pero este dispositivo ya lo intento y no tiene que repetir el analisis en cada apertura
+  var m = (isFinite(s) && isFinite(l)) ? Math.max(s, l) : (isFinite(s) ? s : l);
   if (!isFinite(m)) return false;
   return ahora - m > 3 * 3600 * 1000;
 };
@@ -21550,7 +21556,8 @@ var DespachosCorreo = function DespachosCorreo(props) {
         var local = (l === null || l === undefined || l === '') ? null : Number(l);
         // sin hora del servidor, esta lectura es la referencia local de la proxima vez
         var conMarca = isFinite(Date.parse(res.calculadoEl));
-        if (!conMarca && (refrescar || local === null)) localStorage.setItem('lbp_desp_leido', String(ahora));
+        var conFallos = typeof res.fallos === 'number' && res.fallos > 0;
+        if ((!conMarca && (refrescar || local === null)) || conFallos) localStorage.setItem('lbp_desp_leido', String(ahora));
         if (!refrescar && window._despVieja(res, ahora, local)) traer(true, true);
       })
       .catch(function(){ if (auto) return; setFase(''); setItems(null); setErr('Error de red al leer los correos de despachos.'); });
