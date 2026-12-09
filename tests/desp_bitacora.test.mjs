@@ -499,3 +499,25 @@ test('_despAplicar con una bitacora que no es lista (blob corrupto) no tira exce
     assert.equal(r.despachoHechos.length, 1);
   }
 });
+
+test('el recorte es MONOTONO tambien en el tope GLOBAL (pares dirigidos: subconjunto de 800 a 1000, mayor de 850 a 1300)', () => {
+  // el tope por embarque casi no muerde aqui (round-robin en 40 embarques: <= 33 por embarque);
+  // el que muerde es el global, en el subconjunto Y en el mayor
+  let seed = 4242;
+  const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff;
+  let globalMuerdeEnSub = 0;
+  for (let ronda = 0; ronda < 150; ronda++) {
+    const nMay = 850 + Math.floor(rnd() * 450);                       // 850 a 1299
+    const nSub = Math.min(nMay, 800 + Math.floor(rnd() * 201));      // 800 a 1000
+    const mayor = [];
+    for (let i = 0; i < nMay; i++) mayor.push({ id: 'i' + i, embarque: 'E' + (i % 40), fecha: dia(Math.floor(rnd() * 200)), texto: 't' });
+    const idx = mayor.map((_, i) => i).sort(() => rnd() - 0.5).slice(0, nSub);
+    const sub = idx.sort((a, b) => a - b).map(i => mayor[i]);
+    const rSub = win._despRecortar(sub, {}, 1), rMay = win._despRecortar(mayor, {}, 1);
+    if (rSub.lista.length === 800 && nSub > 800) globalMuerdeEnSub++;
+    const sobreviveMayor = new Set(rMay.lista.map(h => h.id));
+    for (const h of rSub.recortados) assert.ok(!sobreviveMayor.has(h.id), 'ronda ' + ronda + ' (' + nSub + '/' + nMay + '): ' + h.id);
+    assert.ok(rMay.lista.length <= 800 && rSub.lista.length <= 800);
+  }
+  assert.ok(globalMuerdeEnSub >= 100, 'el global debe morder en el subconjunto: ' + globalMuerdeEnSub);
+});
