@@ -37,6 +37,8 @@ for (const n of FUNCIONES) {
   new Function('window', '_impAutoriz', '_impHoy', '_impNum', '_impDiasLimite', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy, _impNum, _impDiasLimite);
 }
 const comp = (nombre) => corte('var ' + nombre + ' = function ' + nombre + '(', '\n};\n');
+const IMPORTS_SRC = corte('var ImportsScreen = function ImportsScreen(', '\n};\n');
+const IMPORTS_SRC_COMPLETO = IMPORTS_SRC;
 const COMPONENTES = comp('DespachoFicha') + '\n' + comp('CampoTributos') + '\n' + comp('DespachosSinVincular') + '\n' + comp('AccionesDespacho');
 
 // ---- React de mentira: createElement devuelve el arbol; useState sale de una cola ----
@@ -659,6 +661,120 @@ test('el codigo del embarque tiene UNA sola definicion', () => {
   assert.ok(!/var canon\s*=\s*function|function canon\s*\(/.test(a), '_despAplicar no define su propia canon');
   assert.ok(/var canon = window\._despCanon;/.test(a), '_despAplicar usa la compartida');
   assert.equal(HTML.split('window._despCanon = function').length - 1, 1);
+});
+
+// ---------------------------------------------------------------------------
+// ronda 2 de arreglo
+// ---------------------------------------------------------------------------
+test('el formateador de Bs: centavos solo si los hay, miles con punto, sin depender del idioma del equipo', () => {
+  const orig = Number.prototype.toLocaleString;
+  Number.prototype.toLocaleString = function () { throw new Error('no debe usar toLocaleString'); };
+  try {
+    const f = win._despBs;
+    assert.equal(f(1234.56), '1.234,56', 'con centavos');
+    assert.equal(f(1234), '1.234', 'sin centavos, entero');
+    assert.equal(f(0.44), '0,44', 'menor a uno: no se vuelve cero');
+    assert.equal(f(123456789.12), '123.456.789,12', 'monto grande con centavos');
+    assert.equal(f(12500), '12.500', 'redondo y grande se lee limpio');
+    assert.equal(f(1234.5), '1.234,50');
+    assert.equal(f(-1234.56), '-1.234,56');
+    assert.equal(f(0), '0');
+    assert.equal(f(6.96, 2), '6,96', 'con decimales pedidos explicitamente');
+    assert.equal(f(7, 2), '7,00');
+    assert.equal(f(NaN), '—');
+  } finally { Number.prototype.toLocaleString = orig; }
+});
+
+test('la tarjeta, el resumen y la ficha muestran la misma cifra con centavos', () => {
+  const datos = { imports: [imp({ tributos: '1234,56' }), imp({ id: 'z', clientId: 'cl_hugo', tributos: '0,44' })], clients };
+  const P = win._despPantalla(datos, sinFondos(), AHORA, {});
+  assert.ok(P.lista[0].tributosTexto.includes('Bs 1.234,56'), P.lista[0].tributosTexto);
+  assert.ok(P.lista[1].tributosTexto.includes('Bs 0,44'), P.lista[1].tributosTexto);
+  assert.equal(P.resumen.Boss.tributosTexto, '1.234,56', 'el resumen usa el mismo formateador que la tarjeta');
+  assert.equal(P.resumen.Hugo.tributosTexto, '0,44');
+  const v = todo(pintar(ficha(imp({ tributos: '1234,56' }))));
+  assert.ok(v.includes('1.234,56'), v);
+  // el resumen de la pantalla muestra ese texto, no uno propio
+  assert.ok(!/stats\.tributos\.toLocaleString/.test(IMPORTS_SRC), 'el resumen no formatea por su cuenta');
+  assert.ok(/stats\.tributosTexto/.test(IMPORTS_SRC));
+  // aduana y otros con centavos
+  const d = todo(pintar(ficha(imp(), null, fondos(fondo({ aduanaBs: 10000.5, otrosBs: 2499.5, totalBs: 12500 })))));
+  assert.ok(d.includes('Aduana Bs 10.000,50') && d.includes('Otros Bs 2.499,50'), d);
+});
+
+test('el aviso de "las partes no suman" tiene tolerancia fija: ruido de coma flotante no avisa, una diferencia real si', () => {
+  assert.notEqual(123456789.12 + 9876543.21, 133333332.33, 'precondicion: JS da 133333332.33000001');
+  const ver = (a, o, t) => todo(pintar(ficha(imp(), null, fondos(fondo({ aduanaBs: a, otrosBs: o, totalBs: t })))));
+  assert.ok(!/no suman/.test(ver(123456789.12, 9876543.21, 133333332.33)), 'el ruido de coma flotante no es un aviso');
+  assert.ok(!/no suman/.test(ver(1000, 500.4, 1500)), 'por debajo de la tolerancia (0,4) no avisa');
+  assert.ok(/no suman/.test(ver(1000, 500.6, 1500)), 'por encima de la tolerancia (0,6) si avisa');
+  assert.ok(/no suman/.test(ver(1000, 499, 1500)), 'una diferencia de 1 si avisa');
+  assert.ok(/no suman/.test(ver(10000, 2400, 12500)));
+});
+
+test('con ahoraMs dado, ninguna funcion de la ficha mira el reloj', () => {
+  const datos = { imports: [imp({ tributos: '5' })], clients, despachoHechos: [hecho('1', 'cita', '2026-12-01')] };
+  const fs_ = fondos(); const sf = sinFondos(); const I = imp();
+  const RealDate = Date;
+  let lecturas = 0;
+  class Falso extends RealDate {
+    constructor(...a) { if (!a.length) lecturas++; super(...a); }
+    static now() { lecturas++; return RealDate.now(); }
+  }
+  globalThis.Date = Falso;
+  try {
+    for (const f of [fs_, sf]) {
+      win._despTributos(I, f, AHORA);
+      win._despTributosMarcas(datos.imports, clients, f, AHORA);
+      win._despCsv(datos.imports, clients, f, AHORA);
+      win._despFichaVista(I, datos, f, AHORA);
+      const P = win._despPantalla(datos, f, AHORA, { marca: 'bo', estado: '' });
+      P.ficha('imp_1'); P.campo({});
+      win._despFondoVista(f.operaciones[0] || { operacion: 'x', totalBs: 1, nivel: 'FIRME', calculadoEl: '2026-12-01' }, AHORA);
+    }
+  } finally { globalThis.Date = RealDate; }
+  assert.equal(lecturas, 0, 'se leyo el reloj ' + lecturas + ' veces');
+});
+
+test('los filtros llegan a _despPantalla cada uno en su lugar: marca con marca, estado con estado', () => {
+  let recibido = null;
+  const espia = Object.assign(Object.create(win), { _despPantalla: (d, f, a, filtro) => { recibido = filtro; return win._despPantalla(d, f, a, filtro); } });
+  const stub = { createElement: (type, p, ...kids) => ({ type, props: p || {}, kids: kids.flat(Infinity) }) };
+  const estados = ['despachos', false, null, 'boss', 'RECIBIDO'];   // iTab, iModal, iEdit, iFilter, iStatusF
+  const cola = estados.slice();
+  const useState = (ini) => [cola.length ? cola.shift() : ini, () => {}];
+  const cualquiera = new Proxy(function () {}, { get: () => cualquiera, apply: () => cualquiera });
+  const globales = { React: stub, useState, useEffect: () => {}, window: espia, localStorage: { getItem: () => '' }, fetch: () => Promise.reject(new Error('x')),
+    _impNum, _impAutoriz, _impHoy, _impDiasLimite, _slicedToArray: (a) => a, DespachoFicha: 1, CampoTributos: 1, AccionesDespacho: 1, DespachosSinVincular: 1 };
+  const ambito = new Proxy(globales, { has: (t, k) => typeof k === 'string' && k !== 'arguments', get: (t, k) => (typeof k === 'symbol' ? undefined : (k in t ? t[k] : cualquiera)) });
+  const Comp = new Function('__a', 'with (__a) { ' + IMPORTS_SRC_COMPLETO + '; return ImportsScreen; }')(ambito);
+  try { Comp({ data: { imports: [], clients: [], despachoHechos: [] }, setData: () => {} }); } catch (e) { if (!recibido) throw e; }
+  assert.deepEqual(recibido, { marca: 'boss', estado: 'RECIBIDO' });
+});
+
+test('dos exportaciones del mismo dia son iguales byte a byte aunque cambie el orden de la lista', () => {
+  const mk = (id) => imp({ id, dateDispatch: '2026-11-20' });
+  const a = [mk('imp_a'), mk('imp_b'), mk('imp_c')];
+  const b = [mk('imp_c'), mk('imp_a'), mk('imp_b')];
+  const x = win._despPantalla({ imports: a, clients }, fondos(), AHORA, {}).csv;
+  const y = win._despPantalla({ imports: b, clients }, fondos(), AHORA, {}).csv;
+  assert.equal(x, y);
+  const filas = x.split('\n').slice(1).map(l => l.split(','));
+  const COL = x.split('\n')[0].split(',').findIndex(c => /^Fondos calculados Bs/.test(c));
+  assert.deepEqual(filas.map(r => r[COL]), ['12500', '', ''], 'el monto va en la primera fila, que es siempre la misma');
+  const L = win._despPantalla({ imports: b, clients }, fondos(), AHORA, {}).lista.map(r => r.imp.id);
+  assert.deepEqual(L, ['imp_a', 'imp_b', 'imp_c'], 'desempate por id');
+});
+
+test('un codigo con año (CMI187-26) se reconoce igual con guion, espacio o sin separador, y no es CMI187', () => {
+  for (const v of ['CMI187-26', 'cmi187 26', 'CMI-187-26', 'cmi 187-26', ' CMI187-26 ']) assert.equal(win._despCanon(v), 'CMI187-26', v);
+  assert.notEqual(win._despCanon('CMI187-26'), win._despCanon('CMI187'));
+  assert.equal(win._despClaveEmb('cmi 187 26'), win._despClaveEmb('CMI187-26'));
+  // la ficha cruza la bitacora y el despacho por ese codigo
+  const i = imp({ embarque: 'CMI187-26' });
+  const datos = { imports: [i], clients, despachoHechos: [hecho('1', 'con año', '2026-12-01', 'CMI187-26'), hecho('2', 'otro', '2026-12-02', 'CMI187')] };
+  const vm = win._despFichaVista(i, datos, sinFondos(), AHORA);
+  assert.deepEqual(vm.bitacora.map(b => b.texto), ['con año'], 'la bitacora del año no se mezcla con la del CMI187 a secas');
 });
 
 // ---------------------------------------------------------------------------

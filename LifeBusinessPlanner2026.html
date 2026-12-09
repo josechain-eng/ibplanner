@@ -3242,10 +3242,11 @@ window._despClaveEmb = function(s){
 window._despClaveOp = function(s){
   return (typeof s === 'string') ? s.trim().replace(/\s+/g, ' ').toLowerCase() : '';
 };
-// 12500 -> '12.500'; con decimales (dec) la coma es la decimal, como en el resto del modulo.
+// 12500 -> '12.500'; 1234.56 -> '1.234,56'. Sin `dec`, los centavos se muestran SOLO si los hay (un 0,44 no
+// se vuelve 0 ni un 1234,56 se vuelve 1.235). Separador fijo (punto de miles, coma decimal), nunca del idioma del equipo.
 window._despBs = function(n, dec){
   if (typeof n !== 'number' || !isFinite(n)) return '—';
-  var d = dec > 0 ? dec : 0;
+  var d = dec > 0 ? dec : (Math.round(Math.abs(n) * 100) % 100 !== 0 ? 2 : 0);
   var s = Math.abs(n).toFixed(d).split('.');
   var ent = s[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return (n < 0 ? '-' : '') + ent + (d ? ',' + s[1] : '');
@@ -3513,7 +3514,10 @@ window._despPantalla = function(data, fondos, ahoraMs, filtro){
     var c = clients.find(function(x){ return x.id === imp.clientId; });
     var name = c ? (c.businessName || c.name) : '';
     return (!porMarca || name.toLowerCase().includes(porMarca)) && (!f.estado || imp.status === f.estado);
-  }).sort(function(a, b){ return (b.dateDispatch || '').localeCompare(a.dateDispatch || ''); });
+  }).sort(function(a, b){
+    // fecha descendente; con la misma fecha, por id: dos exportaciones del mismo dia salen iguales
+    return (b.dateDispatch || '').localeCompare(a.dateDispatch || '') || String(a.id || '').localeCompare(String(b.id || ''));
+  });
   var lista = filtradas.map(function(imp){
     var tr = window._despTributos(imp, fondos, ahoraMs);
     var texto = '';
@@ -3543,6 +3547,7 @@ window._despPantalla = function(data, fondos, ahoraMs, filtro){
     if (t && t.calculado) n = 'incluye fondos calculados' + (t.supuesto ? ' · SUPUESTO' : '') + (t.viejo ? ' · de hace más de 30 días' : '') + (t.compartida ? ' · operación compartida con otra marca' : '');
     if (t && t.ignorado > 0) n += (n ? ' · ' : '') + 'no cuenta Bs ' + bs(t.ignorado) + ' escritos a mano';
     resumen[b].nota = n;
+    resumen[b].tributosTexto = bs(resumen[b].tributos);
   });
   return {lista:lista, resumen:resumen,
     csv:window._despCsv(filtradas, clients, fondos, ahoraMs),
@@ -23251,7 +23256,7 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
                     React.createElement('div',{style:{fontSize:18,fontWeight:800,color:'#FF9800'}},stats.pending),
                     React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'En proceso')),
                   stats.tributos>0&&React.createElement('div',{style:{background:'rgba(107,63,160,0.08)',borderRadius:8,padding:'8px',textAlign:'center'}},
-                    React.createElement('div',{style:{fontSize:18,fontWeight:800,color:'var(--purple-light)'}},'Bs '+stats.tributos.toLocaleString()),
+                    React.createElement('div',{style:{fontSize:18,fontWeight:800,color:'var(--purple-light)'}},'Bs '+stats.tributosTexto),
                     React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Tributos'),
                     stats.nota&&React.createElement('div',{style:{fontSize:9,color:stats.trib&&(stats.trib.supuesto||stats.trib.viejo||stats.trib.ignorado>0)?'#FF9800':'var(--text-dim)',marginTop:2}},stats.nota)),
                   stats.porVencer>0&&React.createElement('div',{style:{background:'rgba(239,68,68,0.08)',borderRadius:8,padding:'8px',textAlign:'center'}},
