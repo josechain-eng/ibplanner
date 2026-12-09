@@ -1098,6 +1098,16 @@ test('_despAccion y _despItemId salen de la MISMA _despEscribe', () => {
   const a = win._despAccion(Object.assign({}, it, { forzar: true }));
   assert.deepEqual(a, Object.assign(win._despEscribe(it), { forzarEmbarque: true }));
   assert.equal(win._despAccion(it).forzarEmbarque, false);
+  // el lado del ID: el mismo _despItemId, con una _despEscribe sustituida, tiene que SEGUIRLA
+  const llamadas = [];
+  const w2 = { _despRevisar: win._despRevisar, _despHechoId: win._despHechoId, _despHash: win._despHash,
+    _despEscribe: (p) => { llamadas.push(p); return Object.assign(win._despEscribe(p), { operacion: 'FIJA', campos: { bultos: '1' }, hechos: [] }); } };
+  new Function('window', corte('window._despItemId = function', '\n};\n'))(w2);
+  const a1 = w2._despItemId(hilo({ operacion: 'x', campos: { bultos: '7' } }), HOY);
+  const a2 = w2._despItemId(hilo({ operacion: 'y', campos: { etaArica: '2026-12-20' }, hechos: [] }), HOY);
+  assert.ok(llamadas.length >= 2, 'el id no pregunta a _despEscribe');
+  assert.equal(a1, a2, 'el id tiene que depender solo de lo que _despEscribe devuelve');
+  assert.notEqual(a1, win._despItemId(hilo(), HOY), 'y la sustituta si cambia el id real');
   assert.deepEqual(win._despEscribe({ ref: 'R', importId: null, operacion: '', campos: { bultos: '4' }, hechos: [] }),
     { ref: 'R', importId: undefined, operacion: undefined, campos: {}, hechos: [] });
   assert.deepEqual(win._despEscribe({ ref: 'R', importId: 'i', operacion: 'o', campos: { bultos: '4' }, hechos: [1] }),

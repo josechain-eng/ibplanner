@@ -21,7 +21,7 @@ function puras() {
   const b = SRC.indexOf('// <<<FIN DESPACHO-UPDATES-PURO>>>');
   assert.ok(a > -1 && b > a, 'faltan las marcas DESPACHO-UPDATES-PURO en worker.js');
   return new Function(SRC.slice(a, b) +
-    '\nreturn { armar: _duArmarPrompt, validar: _duValidar, SP: DU_SP };')();
+    '\nreturn { armar: _duArmarPrompt, validar: _duValidar, SP: DU_SP, FECHAS: DU_FECHAS };')();
 }
 
 const HOY = new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
@@ -663,4 +663,22 @@ test('el cuerpo del pedido al modelo NO lleva temperature, top_p ni top_k (claud
   globalThis.fetch = orig;
   assert.ok(cuerpos.length >= 2);
   for (const c of cuerpos) for (const k of ['temperature', 'top_p', 'top_k']) assert.equal(k in c, false, k);
+});
+
+// ---------- ronda 7: contrato de las claves de campo que el servidor puede emitir ----------
+test('CONTRATO: las claves de campo que /despacho-updates puede emitir son exactamente las ocho conocidas', () => {
+  const { validar, FECHAS } = puras();
+  const MOTIVO = 'ampliar las claves de campo puede hacer que un descarte silencie una correccion (el id de la tarjeta no cubre autorizacion ni autorizacionFecha): antes de ampliar, revisar _despItemId';
+  assert.deepEqual(FECHAS.slice().sort(), ['etaAduana', 'etaArica', 'etaStorage', 'limiteAduana'], 'lista de fechas: ' + MOTIVO);
+  const ocho = ['bl', 'bultos', 'estado', 'etaAduana', 'etaArica', 'etaStorage', 'limiteAduana', 'via'];
+  const hilosIn = [hilo('CMI187', { correos: [{ id: 'a', fecha: '2026-12-01', de: 'x@y.test',
+    texto: 'Llega a Arica el 15/12/2026. 24 bultos. BL HLCUBC1260848321. Autorizacion aprobada el 10 de diciembre de 2026. En transito, via maritimo.' }] })];
+  const candidatas = ocho.concat(['autorizacion', 'autorizacionFecha', 'status', 'notes', 'received', 'receivedDate', 'amount', 'items', 'dateDispatch', 'season', 'clientId']);
+  const valores = { autorizacion: 'APROBADA', autorizacionFecha: '2026-12-10', estado: 'EN_TRANSITO', via: 'MARITIMO', bultos: '24', bl: 'HLCUBC1260848321' };
+  const campos = {};
+  for (const k of candidatas) campos[k] = valores[k] || '2026-12-15';
+  const emitidas = Object.keys((validar({ hilos: [{ n: 1, campos }] }, hilosIn, { importIds: ['imp_boss'], operaciones: [], hoy: '2026-12-09' }).hilos[0] || { campos: {} }).campos).sort();
+  assert.ok(emitidas.length >= 6, 'el caso no discrimina: casi nada paso');
+  assert.deepEqual(emitidas.filter(k => !ocho.includes(k)), [], MOTIVO);
+  assert.ok(!emitidas.includes('autorizacionFecha') && !emitidas.includes('autorizacion'), MOTIVO);
 });
