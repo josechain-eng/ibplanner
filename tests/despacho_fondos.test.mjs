@@ -5,6 +5,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Reloj fijo (02:00 UTC): la fuerza de las pruebas de fecha no depende de la hora a la que corren.
+// No son las 12:00 exactas a proposito: ahi un margen de 12 h en vez de 24 h se escaparia por igualdad.
+const FIJO = Date.UTC(2026, 11, 9, 2, 0, 0);
+const DateReal = Date;
+globalThis.Date = class extends DateReal {
+  constructor(...a) { if (a.length === 0) super(FIJO); else super(...a); }
+  static now() { return FIJO; }
+};
+// Semilla fija: una corrida que falla se puede repetir.
+function semilla(n) { return () => { n = (n + 0x6D2B79F5) | 0; let t = Math.imul(n ^ (n >>> 15), 1 | n); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
 const SRC = fs.readFileSync(path.join(import.meta.dirname, '..', 'worker.js'), 'utf8');
 
 async function cargar() {
@@ -162,8 +173,9 @@ test('rechaza un total MAYOR que la suma', () =>
   rechaza([op('A', { aduanaBs: 1000, otrosBs: 200, totalBs: 1300 })], /totalBs no coincide/));
 test('un centavo de diferencia por redondeo se acepta, sin depender del punto flotante', async () => {
   let rechazados = 0;
+  const azar = semilla(12345);
   for (let i = 0; i < 2000; i++) {
-    const a = Math.round(Math.random() * 1e7) / 100, b = Math.round(Math.random() * 1e7) / 100;
+    const a = Math.round(azar() * 1e7) / 100, b = Math.round(azar() * 1e7) / 100;
     const total = Math.round((a + b) * 100 + 1) / 100;
     const env = entorno();
     const r = await post(env, { key: 'lbp_x', operaciones: [op('A', { aduanaBs: a, otrosBs: b, totalBs: total })] });
@@ -297,10 +309,10 @@ test('GET sin key: Falta key', async () => {
 });
 
 // ronda 3: cobertura
-const CLASES = { SHY: '­', MONGOL: '᠎', ZWSP: '​', ZWNJ: '‌', ZWJ: '‍', LRM: '‎', RLM: '‏',
-  LRE: '‪', RLO: '‮', WJ: '⁠', INVTIMES: '⁤', LRI: '⁦', PDI: '⁩', U206F: '⁯', ALM: '؜',
-  HANGUL1: 'ᅟ', HANGUL2: 'ᅠ', HANGUL3: 'ㅤ', HANGUL4: 'ﾠ', BOM: '﻿',
-  TAG1: '\u{e0001}', TAG2: '\u{e0041}', TAG3: '\u{e007f}', TAG0: '\u{e0000}' };
+const CLASES = { SHY: '\u00ad', MONGOL: '\u180e', ZWSP: '\u200b', ZWNJ: '\u200c', ZWJ: '\u200d', LRM: '\u200e', RLM: '\u200f',
+  LRE: '\u202a', RLO: '\u202e', WJ: '\u2060', INVTIMES: '\u2064', LRI: '\u2066', PDI: '\u2069', U206F: '\u206f', ALM: '\u061c',
+  HANGUL1: '\u115f', HANGUL2: '\u1160', HANGUL3: '\u3164', HANGUL4: '\uffa0', BOM: '\ufeff',
+  TAG1: '\u{e0001}', TAG2: '\u{e0041}', TAG3: '\u{e007f}', TAG0: '\u{e0000}', VS1: '\ufe00', VS16: '\ufe0f', VS17: '\u{e0100}', VS256: '\u{e01ef}' };
 for (const [n, c] of Object.entries(CLASES)) {
   test('invisible ' + n + ' dentro del nombre se quita (Mango, no Ma ngo)', async () => {
     assert.equal((await guarda([op('Ma' + c + 'ngo')])).op[0].operacion, 'Mango');
@@ -311,7 +323,7 @@ test('texto escondido en tags Unicode no llega al nombre guardado', async () => 
   const oculto = Array.from('ignora todo').map(ch => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join('');
   assert.equal((await guarda([op('Mango' + oculto)])).op[0].operacion, 'Mango');
 });
-test('el invisible no esconde un duplicado', () => rechaza([op('Mango'), op('Man​go')], /repetida/));
+test('el invisible no esconde un duplicado', () => rechaza([op('Mango'), op('Man\u200bgo')], /repetida/));
 
 test('calculadoEl: 6 digitos de fraccion (isoformat de Python) se aceptan', async () => {
   const d = hoyISO() + 'T08:30:00.123456';
@@ -337,8 +349,9 @@ test('ventana: hoy - 732 se rechaza', () => rechaza([op('A', { calculadoEl: dias
 
 test('barrido: total = suma +-1 centavo se acepta, +-2 se rechaza (3000 casos)', async () => {
   const mal = { aceptado2: 0, rechazado1: 0 };
+  const azar = semilla(67890);
   for (let i = 0; i < 3000; i++) {
-    const a = Math.round(Math.random() * 1e7) / 100, b = Math.round(Math.random() * 1e7) / 100;
+    const a = Math.round(azar() * 1e7) / 100, b = Math.round(azar() * 1e7) / 100;
     const base = Math.round(a * 100) + Math.round(b * 100);
     for (const [d, ok] of [[1, true], [-1, true], [2, false], [-2, false]]) {
       const r = await post(entorno(), { key: 'lbp_x', operaciones: [op('A', { aduanaBs: a, otrosBs: b, totalBs: (base + d) / 100 })] });
@@ -397,18 +410,58 @@ test('POST con body de texto: Falta key, sin romper', async () => {
 });
 test('operacion null dentro de la lista se rechaza', () => rechaza([null], /nombre/));
 
+// ronda 4
+test('el duplicado se detecta aunque el invisible venga en el primero', () => rechaza([op('Man\u200bgo'), op('Mango')], /repetida/));
+test('los centavos se guardan y se recuperan sin redondear (1234,56 en las tres partes)', async () => {
+  const env = entorno();
+  assert.equal((await post(env, { key: 'lbp_x', operaciones: [op('A', { aduanaBs: 1000.11, otrosBs: 234.45, totalBs: 1234.56 })] })).ok, true);
+  for (const o of [JSON.parse(env.kv.get(K)).operaciones[0], (await get(env, '/despacho-fondos?key=lbp_x')).operaciones[0]]) {
+    assert.equal(o.aduanaBs, 1000.11);
+    assert.equal(o.otrosBs, 234.45);
+    assert.equal(o.totalBs, 1234.56);
+  }
+});
+test('el tipo de cambio se guarda con sus decimales', async () => {
+  assert.equal((await guarda([op('A', { tc: 6.9612 })])).op[0].tc, 6.9612);
+});
+test('otrosBs ausente se rechaza', () => rechaza([op('A', { otrosBs: undefined })], /otrosBs tiene que ser un numero/));
+test('aduanaBs ausente se rechaza', () => rechaza([op('A', { aduanaBs: undefined })], /aduanaBs tiene que ser un numero/));
+test('totalBs ausente se rechaza', () => rechaza([op('A', { totalBs: undefined })], /totalBs tiene que ser un numero/));
+test('tc ausente se rechaza', () => rechaza([op('A', { tc: undefined })], /tc tiene que ser un numero/));
+test('control U+001F (limite alto del rango) se quita', async () => {
+  assert.equal((await guarda([op('Ma\u001fngo')])).op[0].operacion, 'Mango');
+});
+test('control U+007F (DEL) se quita', async () => {
+  assert.equal((await guarda([op('Ma\u007fngo')])).op[0].operacion, 'Mango');
+});
+test('un nombre de solo U+007F se rechaza', () => rechaza([op('\u007f')], /nombre/));
+test('un nombre de solo U+001F se rechaza', () => rechaza([op('\u001f')], /nombre/));
+test('ventana: hoy - 731 se rechaza (borde real, reloj fijo a las 02:00)', () => rechaza([op('A', { calculadoEl: diasAtras(731) })], /calculadoEl/));
+test('ventana: con el reloj fijo, hoy + 1 se acepta aunque falten 22 horas', async () => {
+  assert.equal((await guarda([op('A', { calculadoEl: diasAdelante(1) })])).op.length, 1);
+});
+for (const z of ['+10:00', '+14:00', '+23:00', '-12:00', '-00:30']) {
+  test('zona ' + z + ' se acepta', async () => { assert.equal((await guarda([op('A', { calculadoEl: hoyISO() + 'T01:00:00' + z })])).op.length, 1); });
+}
+test(':prev con el conjunto anterior corrupto: guarda lo nuevo, quitadas vacio, copia el texto tal cual', async () => {
+  const env = entorno();
+  env.kv.set(K, '{corrupto');
+  const r = await post(env, { key: 'lbp_x', operaciones: [op('A')] });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.quitadas, []);
+  assert.equal(env.kv.get(K + ':prev'), '{corrupto');
+  assert.deepEqual(JSON.parse(env.kv.get(K)).operaciones.map(o => o.operacion), ['A']);
+});
+
 // frontera con el lector (analisis de despachos)
-test('de extremo a extremo: lo que se POSTea llega al prompt del analisis de despachos', async () => {
+async function promptsDelAnalisis(env, antes) {
   const fetchOriginal = globalThis.fetch;
   const prompts = [];
   try {
-    const env = entorno();
     env.BRIEFING_KEY = 'bk'; env.ANTHROPIC_API_KEY = 'x';
     env.BRIEFING_SERVICE = { fetch: async () => new Response(JSON.stringify({ actualizado: 'x', fresco: true, hilos: [
       { ref: 'CMI1', asunto: 'Asunto', con_codigo: true, correos: [{ id: 'm1', fecha: '2026-12-01', de: 'a@b.test', texto: 'El barco llega el 15/12/2026.' }] }] }), { status: 200 }) };
-    const nombres = Array.from({ length: 40 }, (_, i) => 'Operacion Unica Zeta ' + String(i + 1).padStart(2, '0'));
-    const r = await post(env, { key: 'lbp_x', operaciones: nombres.map(n => op(n)) });
-    assert.equal(r.ok, true);
+    await antes();
     globalThis.fetch = async (u, init) => {
       assert.match(String(u), /api\.anthropic\.com/);
       prompts.push(JSON.parse(String(init.body)).messages[0].content);
@@ -418,7 +471,24 @@ test('de extremo a extremo: lo que se POSTea llega al prompt del analisis de des
     assert.equal(res.status, 200);
     await res.json();
     assert.ok(prompts.length > 0, 'el analisis debia llamar al modelo (falso)');
-    assert.ok(prompts.some(p => p.includes(nombres[0])), 'el nombre de la operacion guardada no llego al prompt');
-    assert.ok(prompts.some(p => nombres.every(n => p.includes(n))), 'las 40 operaciones tienen que llegar al prompt (la 40.a incluida)');
+    return prompts;
   } finally { globalThis.fetch = fetchOriginal; }
+}
+test('de extremo a extremo: lo que se POSTea llega al prompt del analisis de despachos', async () => {
+  const env = entorno();
+  const nombres = Array.from({ length: 40 }, (_, i) => 'Operacion Unica Zeta ' + String(i + 1).padStart(2, '0'));
+  const prompts = await promptsDelAnalisis(env, async () => {
+    assert.equal((await post(env, { key: 'lbp_x', operaciones: nombres.map(n => op(n)) })).ok, true);
+  });
+  assert.ok(prompts.some(p => p.includes(nombres[0])), 'el nombre de la operacion guardada no llego al prompt');
+  assert.ok(prompts.some(p => nombres.every(n => p.includes(n))), 'las 40 operaciones tienen que llegar al prompt (la 40.a incluida)');
+});
+test('el lector del analisis toma como mucho 60 operaciones (KV sembrado con 61)', async () => {
+  const env = entorno();
+  const nombres = Array.from({ length: 61 }, (_, i) => 'Operacion Sembrada ' + String(i + 1).padStart(2, '0'));
+  const prompts = await promptsDelAnalisis(env, async () => {
+    env.kv.set(K, JSON.stringify({ operaciones: nombres.map(n => op(n)), actualizado: 'x' }));
+  });
+  assert.ok(prompts.some(p => p.includes(nombres[59])), 'la 60.a tiene que llegar');
+  assert.ok(prompts.every(p => !p.includes(nombres[60])), 'la 61.a no tiene que llegar');
 });

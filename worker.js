@@ -916,7 +916,7 @@ async function handleRequest(request, env) {
         if (!o || typeof o.operacion !== 'string') return json({ error: pre + 'falta el nombre' }, 200);
         // sin caracteres de control, espacios colapsados (el lector mete el nombre en un prompt)
         const sinControl = o.operacion
-          .replace(/[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/gu, '')
+          .replace(/[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu, '')
           .replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').replace(/ {2,}/g, ' ').trim();
         if (!sinControl) return json({ error: pre + 'falta el nombre' }, 200);
         if (sinControl.length > 120) return json({ error: pre + 'nombre demasiado largo (max 120)' }, 200);
