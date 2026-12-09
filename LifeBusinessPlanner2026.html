@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.00';
+  window.LBP_VERSION = '6.01';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -23284,65 +23284,29 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
       }).then(function(r){return r.json();}).then(function(res){setIAiLoad(false);setIAiRes(res.content||'Error');}).catch(function(){setIAiLoad(false);setIAiErr('Error de red');});
     };
 
-    if (localStorage.getItem('lbp_gcal_connected')==='1' && window._gcalEnsureToken) {
-      window._gcalEnsureToken(function(tok) {
-        if (!tok) { doFetch(dataCtx+'\n\n[Gmail: token no disponible]'); return; }
-
-        // Step 1: Get the "Ventura Mall" label ID
-        fetch('https://www.googleapis.com/gmail/v1/users/me/labels', {headers:{'Authorization':'Bearer '+tok}})
-          .then(function(r){return r.ok?r.json():null;})
-          .then(function(lblData){
-            var venturaLabel = null;
-            if (lblData && lblData.labels) {
-              venturaLabel = lblData.labels.find(function(l){
-                return l.name && l.name.toLowerCase().indexOf('ventura') !== -1;
-              });
-            }
-
-            // Step 2: Build Gmail search query — label:ventura-mall + logistics keywords, 180 days
-            var logKw = '(BL OR "bill of lading" OR embarque OR aduana OR flete OR shipment OR despacho OR "en transito" OR "bl final" OR consolidado OR booking OR importacion OR carga)';
-            var q = logKw + ' newer_than:180d';
-            if (venturaLabel) {
-              // Gmail API labelIds filter is more reliable than label: in query for user labels
-              var listUrl = 'https://www.googleapis.com/gmail/v1/users/me/messages?maxResults=15&labelIds='+encodeURIComponent(venturaLabel.id)+'&q='+encodeURIComponent(logKw+' newer_than:180d');
-              return fetch(listUrl, {headers:{'Authorization':'Bearer '+tok}}).then(function(r){return r.ok?r.json():null;}).then(function(gd){
-                // Fallback: if label search yields 0, retry without label filter
-                if (!gd || !gd.messages || !gd.messages.length) {
-                  return fetch('https://www.googleapis.com/gmail/v1/users/me/messages?maxResults=15&q='+encodeURIComponent(q),{headers:{'Authorization':'Bearer '+tok}}).then(function(r2){return r2.ok?r2.json():null;});
-                }
-                return gd;
-              });
-            } else {
-              return fetch('https://www.googleapis.com/gmail/v1/users/me/messages?maxResults=15&q='+encodeURIComponent(q),{headers:{'Authorization':'Bearer '+tok}}).then(function(r){return r.ok?r.json():null;});
-            }
-          })
-          .then(function(gdata){
-            if (!gdata || !gdata.messages || !gdata.messages.length) {
-              doFetch(dataCtx+'\n\nCORREOS: [Sin correos de logistica encontrados en los ultimos 180 dias]');
-              return;
-            }
-            // Step 3: Fetch each message with full metadata + snippet (300 chars)
-            var ids = gdata.messages.slice(0,12).map(function(m){return m.id;});
-            return Promise.all(ids.map(function(id){
-              return fetch('https://www.googleapis.com/gmail/v1/users/me/messages/'+id+'?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date',
-                {headers:{'Authorization':'Bearer '+tok}}).then(function(r){return r.ok?r.json():null;});
-            }));
-          })
-          .then(function(msgs){
-            if (!msgs) return;
-            var parsed = msgs.filter(Boolean).map(function(msg){
-              var hdrs=(msg.payload&&msg.payload.headers)||[];
-              var getH=function(n){return (hdrs.find(function(h){return h.name===n;})||{}).value||'';};
-              var snippet = (msg.snippet||'').slice(0,300);
-              return 'Asunto: '+getH('Subject')+'\nDe: '+getH('From')+'\nFecha: '+getH('Date')+'\nExtracto: '+snippet;
-            });
-            doFetch(dataCtx+'\n\nCORREOS DE LOGISTICA ENCONTRADOS ('+parsed.length+' threads, 180 dias):\n'+parsed.join('\n---\n'));
-          })
-          .catch(function(err){ doFetch(dataCtx+'\n\n[Error buscando correos: '+err.message+']'); });
-      });
-    } else {
-      doFetch(dataCtx+'\n\n[Gmail no conectado — analisis basado solo en datos del sistema]');
-    }
+    // Los correos salen del PUENTE de Ventura (la cuenta a la que escriben el agente de
+    // aduana y la naviera), no del Gmail personal. Mismo origen que la tarjeta de propuestas
+    // del Home, pero CRUDO: /despacho-correos no corre la IA de extraccion, solo pasa los
+    // hilos. Antes esto buscaba en Gmail y por eso casi nunca encontraba nada de logistica.
+    var _k = localStorage.getItem('lbp_sync_key') || '';
+    if (!_k) { doFetch(dataCtx+'\n\nCORREOS: [Sin sync key: no pude leer el correo de Ventura]'); return; }
+    fetch(window.LBP_WORKER_URL+'/despacho-correos?key='+encodeURIComponent(_k))
+      .then(function(r){ return r.json(); })
+      .then(function(res){
+        if (!res || res.error || !Array.isArray(res.hilos) || !res.hilos.length) {
+          doFetch(dataCtx+'\n\nCORREOS: ['+((res && res.error) || 'El puente no tiene hilos de logistica publicados')+']');
+          return;
+        }
+        var txt = res.hilos.map(function(h){
+          return 'Hilo '+h.ref+' - Asunto: '+h.asunto+'\n'+(h.correos||[]).map(function(c){
+            return '  ['+c.fecha+'] '+c.de+': '+c.texto;
+          }).join('\n');
+        }).join('\n---\n');
+        var cuando = res.ts ? (', el puente leyo el correo el '+String(res.ts).slice(0,10)) : '';
+        var mas = res.recortados > 0 ? (' (+'+res.recortados+' hilos mas viejos no incluidos)') : '';
+        doFetch(dataCtx+'\n\nCORREOS DE LOGISTICA DEL CORREO DE VENTURA ('+res.hilos.length+' hilos'+cuando+')'+mas+':\n'+txt);
+      })
+      .catch(function(){ doFetch(dataCtx+'\n\nCORREOS: [Error de red al leer el correo de Ventura]'); });
   };
   return React.createElement('div', null,
     React.createElement('div', {className:'page-header'},

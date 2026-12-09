@@ -1143,6 +1143,14 @@ async function handleRequest(request, env) {
       return json(r, 200);
     }
 
+    // GET /despacho-correos?key=<syncKey>  (ver _despachoCorreos)
+    if (p === '/despacho-correos' && request.method === 'GET') {
+      let r;
+      try { r = await _despachoCorreos(env, url); }
+      catch (err) { r = { error: 'despacho-correos: error interno', hilos: [] }; }
+      return json(r, 200);
+    }
+
     if (p === '/chat' && request.method === 'POST') {
       const apiKey = env.ANTHROPIC_API_KEY;
       if (!apiKey) return json({ error: 'ANTHROPIC_API_KEY not set.' }, 500);
@@ -2578,6 +2586,42 @@ function _duValidar(salida, hilosIn, ctx) {
   return { hilos: out };
 }
 // <<<FIN DESPACHO-UPDATES-PURO>>>
+
+// GET /despacho-correos?key=<syncKey>
+// Pasamanos de LECTURA a los hilos de logistica del puente: los MISMOS correos de Ventura
+// que alimentan /despacho-updates, pero sin la pasada de IA, sin cache y sin escribir nada.
+// Existe para que el informe de IA Logistica lea el correo de Ventura y no el Gmail personal.
+// No llama al modelo. El error NUNCA incluye err.message: la URL del pedido lleva la clave
+// del briefing y no debe salir nunca. Toda falla devuelve {error, hilos: []}.
+async function _despachoCorreos(env, url) {
+  const falla = function (msg) { return { error: msg, hilos: [] }; };
+  const syncKey = url.searchParams.get('key') || '';
+  if (!syncKey) return falla('Falta key');
+  // La clave se valida ANTES de hablar con el otro Worker: una key inventada no gasta nada.
+  if (!(await _syncKeyValida(env, syncKey))) return falla('Key no valida');
+  const briefKey = env.BRIEFING_KEY;
+  if (!briefKey) return falla('Falta el secreto BRIEFING_KEY en el worker');
+  const briefPath = '/despachos-correo?key=' + encodeURIComponent(briefKey);
+  let payload;
+  try {
+    // Service binding: workers.dev entre Workers de la misma cuenta da 404.
+    let r;
+    if (env.BRIEFING_SERVICE) r = await env.BRIEFING_SERVICE.fetch(new Request('https://briefing.internal' + briefPath));
+    else r = await fetch((env.BRIEFING_URL || 'https://briefing-diario-pepe.josechain.workers.dev') + briefPath);
+    if (!r.ok) return falla('Briefing respondio ' + r.status + (env.BRIEFING_SERVICE ? ' (binding)' : ' (http)'));
+    payload = (await r.json()) || {};
+  } catch (err) {
+    return falla('No pude leer el briefing ' + (env.BRIEFING_SERVICE ? '(binding)' : '(http)'));
+  }
+  const todos = (Array.isArray(payload.hilos) ? payload.hilos : []).filter(function (h) {
+    return h && typeof h.ref === 'string' && h.ref && Array.isArray(h.correos) && h.correos.length;
+  });
+  const nuevoDe = function (h) { return h.correos.reduce(function (m, c) { const f = String((c && c.fecha) || ''); return f > m ? f : m; }, ''); };
+  todos.sort(function (a, b) { return nuevoDe(b) < nuevoDe(a) ? -1 : (nuevoDe(b) > nuevoDe(a) ? 1 : 0); });
+  // _duPreparar recorta y limpia cada correo igual que para /despacho-updates.
+  const hilos = todos.slice(0, DU_MAX_HILOS).map(_duPreparar);
+  return { ts: payload.actualizado || null, hilos: hilos, analizados: hilos.length, recortados: todos.length - hilos.length };
+}
 
 // GET /despacho-updates?key=<syncKey>&refresh=1
 // Lee los hilos de logistica que publica el puente (por service binding) y le
