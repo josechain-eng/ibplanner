@@ -2776,6 +2776,216 @@ window._campAplicar = function(data, acciones){
   return {campaigns: camps, res: res};
 };
 
+// ---------------------------------------------------------------------------
+// DESPACHOS: la compuerta de escritura. Es lo unico que decide que dato sacado
+// de un correo entra de verdad a los despachos, asi que es ESTRICTA: lo que no
+// cumple no se escribe, y deja un aviso con el motivo. _despValidar es la
+// version permisiva para la tarjeta: deja pasar lo dudoso pero lo marca.
+//
+// Reglas que no se negocian:
+//  - Un correo nunca marca RECIBIDO (ni CANCELADO ni PENDIENTE): recibir es un
+//    hecho fisico que confirma Pepe o la tienda. Tampoco reabre un despacho ya
+//    cerrado ni hace retroceder el estado.
+//  - Una fecha se escribe solo si es 'AAAA-MM-DD' y existe en el calendario.
+//  - APROBADA sin fecha de aprobacion no se escribe: sin esa fecha no se
+//    pueden controlar los 90 dias.
+//  - El TEXTO de un hecho es una cita literal: se guarda tal cual, sin
+//    sanear, sin escapar y sin recortar. La seguridad esta en el
+//    renderizado: quien lo muestre usa textContent, NUNCA HTML.
+//  - El mapeo msgId -> id del hecho y ref -> embarque de la bitacora se hace
+//    aca y solo aca.
+// ---------------------------------------------------------------------------
+// 'AAAA-MM-DD' estricto y real -> milisegundos UTC, o null.
+window._despFecha = function(s){
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  var y = +s.slice(0,4), m = +s.slice(5,7), d = +s.slice(8,10);
+  var t = new Date(Date.UTC(y, m-1, d));
+  if (t.getUTCFullYear()!==y || t.getUTCMonth()!==m-1 || t.getUTCDate()!==d) return null;
+  return t.getTime();
+};
+
+// 'hoy' ('AAAA-MM-DD', dia de Bolivia) -> ms UTC; si no sirve, el reloj local.
+window._despHoyMs = function(hoy){
+  var h = window._despFecha(hoy);
+  if (h !== null) return h;
+  var n = new Date();
+  return Date.UTC(n.getFullYear(), n.getMonth(), n.getDate());
+};
+
+// Las reglas por campo, compartidas por la validadora y la escritora.
+// campos: lo que dice el hilo. imp: el despacho actual (o null si todavia no
+// hay uno vinculado). Devuelve {validos, conocidos, avisos}: `validos` trae
+// solo lo que se puede escribir, ya normalizado; `conocidos` las claves del
+// contrato que vinieron; `avisos` [{campo, motivo}] de todo lo que se frena.
+window._despRevisar = function(campos, imp, hoy){
+  var DIA = 86400000;
+  var MIN = Date.UTC(2020, 0, 1);
+  var h = window._despHoyMs(hoy);
+  var c = (campos && typeof campos === 'object' && !Array.isArray(campos)) ? campos : {};
+  var ESTADOS = ['EN_TRÁNSITO','EN_ADUANA','EN_ALMACÉN'];
+  var ORDEN = ['PENDIENTE','EN_TRÁNSITO','EN_ADUANA','EN_ALMACÉN'];
+  var CONOCIDOS = {estado:1, etaArica:1, etaAduana:1, etaStorage:1, limiteAduana:1,
+    bultos:1, bl:1, via:1, autorizacion:1, autorizacionFecha:1};
+  var FECHAS = {etaArica:1, etaAduana:1, etaStorage:1, limiteAduana:1};
+  var validos = {}, avisos = [], conocidos = [];
+  var no = function(k, motivo){ avisos.push({campo:k, motivo:motivo}); };
+  var cur = (imp && typeof imp === 'object') ? imp : null;
+  Object.keys(c).forEach(function(k){
+    if (!Object.prototype.hasOwnProperty.call(CONOCIDOS, k)) { no(k, 'campo que no es del contrato, no se escribe'); return; }
+    conocidos.push(k);
+    var v = c[k];
+    if (k === 'estado') {
+      if (typeof v !== 'string' || ESTADOS.indexOf(v) < 0) { no(k, 'estado fuera de EN_TRÁNSITO, EN_ADUANA, EN_ALMACÉN (un correo nunca marca RECIBIDO)'); return; }
+      if (cur) {
+        if (cur.status === 'RECIBIDO' || cur.status === 'CANCELADO') { no(k, 'el despacho ya está '+cur.status+': un correo no lo reabre'); return; }
+        if (ORDEN.indexOf(v) < ORDEN.indexOf(cur.status)) { no(k, 'haría retroceder el estado ('+cur.status+' → '+v+')'); return; }
+      }
+      validos[k] = v;
+    }
+    if (FECHAS[k]) {
+      var m = window._despFecha(v);
+      if (m === null) { no(k, 'fecha ilegible, no se escribe'); return; }
+      if (m < MIN || m > h + 730*DIA) { no(k, 'fecha fuera de rango, no se escribe'); return; }
+      validos[k] = v;
+    }
+    if (k === 'via') {
+      if (v !== 'AEREO' && v !== 'MARITIMO') { no(k, 'vía que no es AEREO ni MARITIMO'); return; }
+      validos[k] = v;
+    }
+    if (k === 'autorizacion') {
+      if (v !== 'SOLICITADA' && v !== 'APROBADA') { no(k, 'autorización que no es SOLICITADA ni APROBADA'); return; }
+      if (v === 'SOLICITADA' && cur && cur.autorizacion === 'APROBADA') { no(k, 'ya está APROBADA: no se baja a SOLICITADA'); return; }
+      validos[k] = v;
+    }
+    if (k === 'autorizacionFecha') {
+      var a = window._despFecha(v);
+      if (a === null) { no(k, 'fecha de aprobación ilegible, no se escribe'); return; }
+      if (a < MIN || a > h + 365*DIA) { no(k, 'fecha de aprobación fuera de rango (a más de 1 año vista o anterior a 2020), no se escribe'); return; }
+      validos[k] = v;
+    }
+    if (k === 'bultos') {
+      var n = null;
+      if (typeof v === 'number') { if (isFinite(v) && Math.floor(v) === v) n = v; }
+      else if (typeof v === 'string' && /^[0-9]{1,6}$/.test(v)) n = +v;
+      if (n === null || n < 1 || n > 99999) { no(k, 'bultos que no es un entero entre 1 y 99999'); return; }
+      validos[k] = String(n);
+    }
+    if (k === 'bl') {
+      if (typeof v !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9\/-]{4,39}$/.test(v)) { no(k, 'conocimiento de embarque con caracteres o largo no válidos'); return; }
+      validos[k] = v;
+    }
+  });
+  // Reglas que cruzan campos. APROBADA sin fecha de aprobacion no se escribe:
+  // sin esa fecha no se controlan los 90 dias y Pepe contaria con una
+  // autorizacion que puede estar muerta.
+  var yaAprobada = !!(cur && cur.autorizacion === 'APROBADA');
+  if (validos.autorizacion === 'APROBADA' && !validos.autorizacionFecha && !yaAprobada) {
+    delete validos.autorizacion;
+    no('autorizacion', 'APROBADA sin fecha de aprobación válida: no se aplica (hace falta para controlar los 90 días)');
+  }
+  if (validos.autorizacionFecha && (validos.autorizacion || (cur && cur.autorizacion)) !== 'APROBADA') {
+    delete validos.autorizacionFecha;
+    no('autorizacionFecha', 'fecha de aprobación sin autorización APROBADA, no se escribe');
+  }
+  return {validos:validos, conocidos:conocidos, avisos:avisos};
+};
+
+// Permisiva: la tarjeta ve lo que dijo el hilo, y lo dudoso viene marcado.
+window._despValidar = function(hilo, hoy){
+  var h = (hilo && typeof hilo === 'object' && !Array.isArray(hilo)) ? hilo : {};
+  var rev = window._despRevisar(h.campos, null, hoy);
+  var campos = {};
+  // `conocidos` solo trae claves si h.campos es un objeto de verdad
+  rev.conocidos.forEach(function(k){ campos[k] = h.campos[k]; });
+  return {campos:campos, avisos:rev.avisos};
+};
+
+// Estricta: lo unico que escribe en `imports` y en `despachoHechos`.
+// acciones: [{ref, importId, operacion, campos{}, hechos[{id|msgId, fecha, texto}]}]
+window._despAplicar = function(data, acciones, hoy){
+  var DIA = 86400000;
+  var MIN = Date.UTC(2020, 0, 1);
+  var hMs = window._despHoyMs(hoy);
+  var imports = (data && Array.isArray(data.imports)) ? data.imports.slice() : [];
+  var bit = (data && Array.isArray(data.despachoHechos)) ? data.despachoHechos.slice() : [];
+  var aplicadas = [], avisos = [], nuevos = [];
+  var REG = {estado:'status', etaArica:'etaArica', etaAduana:'etaAduana', etaStorage:'etaStorage',
+    limiteAduana:'limiteAduana', bultos:'bultos', bl:'bl', via:'via',
+    autorizacion:'autorizacion', autorizacionFecha:'autorizacionFecha'};
+  var CODIGO = /^(CMI|CTI|IMP|VBR-IMP)[- ]?\d+(-\d{2})?$/i;
+  var norm = function(s){ return String(s).toUpperCase().replace(/[\s-]+/g, ''); };
+  var clave = function(emb, id, texto){ return emb+'\u0001'+id+'\u0001'+texto; };
+  var visto = Object.create(null);
+  bit.forEach(function(x){
+    if (x && typeof x === 'object') visto[clave(x.embarque, x.id, x.texto)] = 1;
+  });
+  (Array.isArray(acciones) ? acciones : []).forEach(function(a){
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return;
+    var ref = (typeof a.ref === 'string') ? a.ref.trim() : '';
+    var no = function(campo, motivo, importId){ avisos.push({ref:ref, importId:importId||null, campo:campo, motivo:motivo}); };
+    // ---- campos del despacho ----
+    var campos = (a.campos && typeof a.campos === 'object' && !Array.isArray(a.campos)) ? a.campos : {};
+    var hayCampos = Object.keys(campos).length > 0;
+    var idx = -1;
+    if (typeof a.importId === 'string' && a.importId) {
+      for (var i=0;i<imports.length;i++) if (imports[i] && imports[i].id === a.importId) { idx = i; break; }
+    }
+    if (idx < 0) {
+      if (hayCampos || a.operacion !== undefined) no(null, a.importId ? 'el despacho vinculado ya no existe: no se escribió nada en él' : 'hilo sin despacho vinculado: no se escribió nada en un despacho');
+    } else {
+      var imp = imports[idx];
+      var esCodigo = CODIGO.test(ref);
+      if (esCodigo && imp.embarque && norm(imp.embarque) !== norm(ref)) {
+        no(null, 'el despacho ya tiene otro embarque ('+imp.embarque+'): no se escribió nada en él', imp.id);
+      } else {
+        var rev = window._despRevisar(campos, imp, hoy);
+        rev.avisos.forEach(function(x){ no(x.campo, x.motivo, imp.id); });
+        var nuevo = Object.assign({}, imp);
+        var puesto = function(k, de, aa){ aplicadas.push({ref:ref, importId:imp.id, campo:k, de:de, a:aa}); };
+        Object.keys(rev.validos).forEach(function(k){
+          var r = REG[k], v = rev.validos[k];
+          var viejo = nuevo[r];
+          if (String(viejo === undefined || viejo === null ? '' : viejo) === String(v)) return;
+          nuevo[r] = v;
+          puesto(k, viejo === undefined || viejo === null ? '' : viejo, v);
+        });
+        // El vinculo: embarque y operacion se escriben la primera vez y despues
+        // no se pisan (si Pepe los edito, manda Pepe).
+        if (esCodigo && !nuevo.embarque) { nuevo.embarque = ref; puesto('embarque', '', ref); }
+        if (typeof a.operacion === 'string' && a.operacion.trim() && a.operacion.length <= 200 && !nuevo.operacion) {
+          nuevo.operacion = a.operacion; puesto('operacion', '', a.operacion);
+        } else if (a.operacion !== undefined && !nuevo.operacion) {
+          no('operacion', 'operación que no es un texto razonable, no se escribe', imp.id);
+        }
+        imports[idx] = nuevo;
+      }
+    }
+    // ---- hechos: la bitacora ----
+    var hs = Array.isArray(a.hechos) ? a.hechos : [];
+    hs.forEach(function(x){
+      if (!x || typeof x !== 'object' || Array.isArray(x)) { no('hecho', 'hecho que no es un objeto'); return; }
+      var id = (x.id !== undefined) ? x.id : x.msgId;
+      if (!ref || ref.length > 80) { no('hecho', 'hecho sin embarque (ref) válido'); return; }
+      if (typeof id !== 'string' || !id.trim() || id.length > 300) { no('hecho', 'hecho sin id de correo válido'); return; }
+      var f = window._despFecha(x.fecha);
+      if (f === null || f < MIN || f > hMs + DIA) { no('hecho', 'hecho con fecha ilegible o fuera de rango'); return; }
+      // El texto es una cita literal: se valida, nunca se transforma.
+      if (typeof x.texto !== 'string' || !x.texto.trim() || x.texto.length > 1000) { no('hecho', 'hecho con texto vacío, que no es texto o de más de 1000 caracteres'); return; }
+      var k = clave(ref, id, x.texto);
+      if (visto[k]) return;
+      visto[k] = 1;
+      nuevos.push({id:id, embarque:ref, fecha:x.fecha, texto:x.texto});
+      aplicadas.push({ref:ref, hecho:id});
+    });
+  });
+  // lo mas nuevo arriba; a igual fecha se conserva el orden de llegada
+  // (Array.prototype.sort es estable desde ES2019)
+  var orden = nuevos.slice().sort(function(p, q){
+    return p.fecha === q.fecha ? 0 : (p.fecha < q.fecha ? 1 : -1);
+  });
+  return {imports:imports, despachoHechos:orden.concat(bit), aplicadas:aplicadas, avisos:avisos};
+};
+
 window._hechoInventario = function(d){
   var out=[], FIN=['DONE','CANCELLED','ARCHIVED'];
   (d.tasks||[]).forEach(function(t){
