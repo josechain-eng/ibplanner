@@ -915,7 +915,7 @@ async function handleRequest(request, env) {
         const pre = 'operacion ' + (i + 1) + ': ';
         if (!o || typeof o.operacion !== 'string') return json({ error: pre + 'falta el nombre' }, 200);
         // sin caracteres de control, espacios colapsados (el lector mete el nombre en un prompt)
-        const sinControl = o.operacion.replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').replace(/ {2,}/g, ' ').trim();
+        const sinControl = o.operacion.replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, '').replace(/ {2,}/g, ' ').trim();
         if (!sinControl) return json({ error: pre + 'falta el nombre' }, 200);
         if (sinControl.length > 120) return json({ error: pre + 'nombre demasiado largo (max 120)' }, 200);
         if (vistas.has(clave(sinControl))) return json({ error: 'operacion repetida: ' + sinControl }, 200);
@@ -930,26 +930,34 @@ async function handleRequest(request, env) {
         if (o.totalBs < 0) return json({ error: pre + 'totalBs no puede ser negativo' }, 200);
         if (!(o.tc > 0)) return json({ error: pre + 'tc tiene que ser mayor que cero' }, 200);
         // se rechaza, no se recalcula: un total que contradice sus partes es un error del productor
-        if (Math.abs(o.totalBs - (o.aduanaBs + o.otrosBs)) > 0.01) return json({ error: pre + 'totalBs no coincide con aduanaBs + otrosBs' }, 200);
+        // en centavos enteros: comparar en punto flotante rechaza diferencias legitimas
+        if (Math.abs(Math.round(o.totalBs * 100) - (Math.round(o.aduanaBs * 100) + Math.round(o.otrosBs * 100))) > 1) return json({ error: pre + 'totalBs no coincide con aduanaBs + otrosBs' }, 200);
         // la fecha de calculo es obligatoria: no se estampa la hora del servidor
         const ce = o.calculadoEl;
-        const mf = typeof ce === 'string' ? ce.match(/^(\d{4})-(\d{2})-(\d{2})(?:T[0-9:.+\-Z]{1,20})?$/) : null;
+        const mf = typeof ce === 'string' ? ce.match(/^(\d{4})-(\d{2})-(\d{2})(?:T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/) : null;
         let fechaOk = false;
-        if (mf) { const d = new Date(Date.UTC(+mf[1], +mf[2] - 1, +mf[3])); fechaOk = d.getUTCFullYear() === +mf[1] && d.getUTCMonth() === +mf[2] - 1 && d.getUTCDate() === +mf[3]; }
+        if (mf) {
+          const ms = Date.UTC(+mf[1], +mf[2] - 1, +mf[3]), d = new Date(ms);
+          // fecha real, no futura (un dia de margen por zona horaria) y de hace menos de dos anios
+          fechaOk = d.getUTCFullYear() === +mf[1] && d.getUTCMonth() === +mf[2] - 1 && d.getUTCDate() === +mf[3] &&
+            ms <= Date.now() + 86400000 && ms >= Date.now() - 731 * 86400000;
+        }
         if (!fechaOk) return json({ error: pre + 'calculadoEl tiene que ser una fecha AAAA-MM-DD' }, 200);
         limpias.push({ operacion: sinControl, aduanaBs: o.aduanaBs, otrosBs: o.otrosBs, totalBs: o.totalBs, tc: o.tc,
           nivel: o.nivel, calculadoEl: ce });
       }
       // lo que ya estaba y no viene ahora: se informa y el conjunto anterior queda respaldado
       const anteriorTxt = await env.LBP_KV.get('despfondos:' + syncKey);
-      let quitadas = [];
+      let quitadas = [], cambia = false;
       if (anteriorTxt) {
         try {
           const ahora = new Set(limpias.map(function (x) { return clave(x.operacion); }));
           quitadas = (JSON.parse(anteriorTxt).operaciones || []).map(function (x) { return x && x.operacion; })
             .filter(function (n) { return typeof n === 'string' && n && !ahora.has(clave(n)); });
-        } catch (err) { quitadas = []; }
-        await env.LBP_KV.put('despfondos:' + syncKey + ':prev', anteriorTxt);
+          cambia = JSON.stringify(JSON.parse(anteriorTxt).operaciones || []) !== JSON.stringify(limpias);
+        } catch (err) { quitadas = []; cambia = true; }
+        // el respaldo solo se reescribe si el conjunto cambia: un reintento no puede borrarlo
+        if (cambia) await env.LBP_KV.put('despfondos:' + syncKey + ':prev', anteriorTxt);
       }
       const actualizado = new Date().toISOString();
       await env.LBP_KV.put('despfondos:' + syncKey, JSON.stringify({ operaciones: limpias, actualizado: actualizado }));
@@ -959,7 +967,8 @@ async function handleRequest(request, env) {
       const syncKey = url.searchParams.get('key') || '';
       if (!syncKey) return json({ error: 'Falta key', operaciones: [] }, 200);
       if (!(await _syncKeyValida(env, syncKey))) return json({ error: 'Key no valida', operaciones: [] }, 200);
-      const c = await env.LBP_KV.get('despfondos:' + syncKey);
+      // ?prev=1 devuelve el conjunto anterior al ultimo cambio (respaldo)
+      const c = await env.LBP_KV.get('despfondos:' + syncKey + (url.searchParams.get('prev') === '1' ? ':prev' : ''));
       if (!c) return json({ operaciones: [], actualizado: null }, 200);
       try {
         const j = JSON.parse(c);

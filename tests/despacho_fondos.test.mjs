@@ -33,7 +33,7 @@ const post = async (env, body) => (await W.fetch(new Request('https://w.test/des
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env)).json();
 
 const op = (n, extra) => Object.assign({ operacion: n, aduanaBs: 1000, otrosBs: 200, totalBs: 1200, tc: 6.96,
-  nivel: 'FIRME', calculadoEl: '2026-12-09' }, extra || {});
+  nivel: 'FIRME', calculadoEl: new Date().toISOString().slice(0, 10) }, extra || {});
 
 
 const K = 'despfondos:lbp_x';
@@ -98,7 +98,19 @@ test('operaciones que no es lista se rechaza', () => rechaza('x', /lista/));
 test('rechaza nombre vacio', () => rechaza([op('')], /nombre/));
 test('rechaza nombre solo espacios', () => rechaza([op('   ')], /nombre/));
 test('rechaza nombre que no es texto', () => rechaza([op(42)], /nombre/));
-test('rechaza nombre de mas de 120 caracteres', () => rechaza([op('x'.repeat(121))], /largo/));
+test('rechaza nombre de mas de 120 caracteres', () => rechaza([op('x'.repeat(121))], /demasiado largo/));
+test('el largo se mide despues de sanear (121 con un control = 120, se acepta)', async () => {
+  assert.equal((await guarda([op('x'.repeat(60) + '\u0000' + 'x'.repeat(60) + '\u0000')])).op.length, 1);
+});
+test('un nombre de solo espacio de ancho cero se rechaza', () => rechaza([op('\u200b')], /nombre/));
+test('un nombre de solo invisibles (BOM, joiner, RLO) se rechaza', () => rechaza([op('\ufeff\u200d\u202e')], /nombre/));
+test('un nombre de solo caracteres C1 se rechaza', () => rechaza([op('\u0080\u009f')], /nombre/));
+test('los invisibles dentro del nombre se quitan', async () => {
+  assert.equal((await guarda([op('Man\u200bgo')])).op[0].operacion, 'Mango');
+});
+test('quitar un control entre espacios no deja doble espacio', async () => {
+  assert.equal((await guarda([op('A \u0000 B')])).op[0].operacion, 'A B');
+});
 test('acepta nombre de 120 caracteres', async () => { assert.equal((await guarda([op('x'.repeat(120))])).op.length, 1); });
 test('el nombre se guarda sin espacios en los bordes', async () => {
   assert.equal((await guarda([op('  Mango  ')])).op[0].operacion, 'Mango');
@@ -120,30 +132,49 @@ for (const n of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
 }
 
 // montos
-test('rechaza monto no numerico', () => rechaza([op('A', { totalBs: 'mucho' })], /totalBs/));
-test('rechaza monto null', () => rechaza([op('A', { aduanaBs: null })], /aduanaBs/));
+test('rechaza monto no numerico', () => rechaza([op('A', { totalBs: 'mucho' })], /totalBs tiene que ser un numero/));
+test('rechaza monto null', () => rechaza([op('A', { aduanaBs: null })], /aduanaBs tiene que ser un numero/));
 test('rechaza monto infinito (1e999)', async () => {
   const env = entorno();
   const res = await W.fetch(new Request('https://w.test/despacho-fondos', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: '{"key":"lbp_x","operaciones":[{"operacion":"A","aduanaBs":1e999,"otrosBs":0,"totalBs":1e999,"tc":6.96,"nivel":"FIRME","calculadoEl":"2026-12-09"}]}' }), env);
+    body: '{"key":"lbp_x","operaciones":[{"operacion":"A","aduanaBs":1e999,"otrosBs":0,"totalBs":1e999,"tc":6.96,"nivel":"FIRME","calculadoEl":"' + new Date().toISOString().slice(0, 10) + '"}]}' }), env);
   assert.ok((await res.json()).error);
   assert.equal(env.kv.has(K), false);
 });
-test('rechaza aduanaBs negativo', () => rechaza([op('A', { aduanaBs: -1, otrosBs: 201, totalBs: 200 })], /aduanaBs/));
-test('rechaza otrosBs negativo', () => rechaza([op('A', { otrosBs: -200, totalBs: 800 })], /otrosBs/));
-test('rechaza tc cero', () => rechaza([op('A', { tc: 0 })], /tc/));
-test('rechaza tc negativo', () => rechaza([op('A', { tc: -5 })], /tc/));
+test('rechaza aduanaBs negativo', () => rechaza([op('A', { aduanaBs: -1, otrosBs: 201, totalBs: 200 })], /aduanaBs no puede ser negativo/));
+test('rechaza otrosBs negativo', () => rechaza([op('A', { otrosBs: -200, totalBs: 800 })], /otrosBs no puede ser negativo/));
+test('rechaza tc cero', () => rechaza([op('A', { tc: 0 })], /tc tiene que ser mayor que cero/));
+test('rechaza tc negativo', () => rechaza([op('A', { tc: -5 })], /tc tiene que ser mayor que cero/));
 test('acepta montos en cero (operacion sin gastos)', async () => {
   assert.equal((await guarda([op('A', { aduanaBs: 0, otrosBs: 0, totalBs: 0 })])).op.length, 1);
 });
 test('rechaza totalBs que contradice sus componentes (no recalcula)', () =>
-  rechaza([op('A', { aduanaBs: 1, otrosBs: 2, totalBs: 99, tc: 6.96 })], /totalBs/));
+  rechaza([op('A', { aduanaBs: 1, otrosBs: 2, totalBs: 99, tc: 6.96 })], /totalBs no coincide/));
 test('acepta totalBs dentro de la tolerancia de centavos', async () => {
   assert.equal((await guarda([op('A', { aduanaBs: 0.1, otrosBs: 0.2, totalBs: 0.3 })])).op.length, 1);
 });
 test('rechaza totalBs fuera de la tolerancia (5 centavos)', () =>
-  rechaza([op('A', { aduanaBs: 100, otrosBs: 50, totalBs: 150.05 })], /totalBs/));
+  rechaza([op('A', { aduanaBs: 100, otrosBs: 50, totalBs: 150.05 })], /totalBs no coincide/));
+test('rechaza un total MENOR que la suma (quedarse corto de plata)', () =>
+  rechaza([op('A', { aduanaBs: 1000, otrosBs: 200, totalBs: 1100 })], /totalBs no coincide/));
+test('rechaza un total MAYOR que la suma', () =>
+  rechaza([op('A', { aduanaBs: 1000, otrosBs: 200, totalBs: 1300 })], /totalBs no coincide/));
+test('un centavo de diferencia por redondeo se acepta, sin depender del punto flotante', async () => {
+  let rechazados = 0;
+  for (let i = 0; i < 2000; i++) {
+    const a = Math.round(Math.random() * 1e7) / 100, b = Math.round(Math.random() * 1e7) / 100;
+    const total = Math.round((a + b) * 100 + 1) / 100;
+    const env = entorno();
+    const r = await post(env, { key: 'lbp_x', operaciones: [op('A', { aduanaBs: a, otrosBs: b, totalBs: total })] });
+    if (!r.ok) rechazados++;
+  }
+  assert.equal(rechazados, 0);
+});
+test('dos centavos de diferencia se rechazan', () =>
+  rechaza([op('A', { aduanaBs: 100, otrosBs: 50, totalBs: 150.02 })], /totalBs no coincide/));
+test('un monto en texto no se guarda como texto (tc)', () => rechaza([op('A', { tc: '6.96' })], /tc tiene que ser un numero/));
+test('un monto en texto no se guarda como texto (totalBs)', () => rechaza([op('A', { totalBs: '1200' })], /totalBs tiene que ser un numero/));
 test('lo guardado conserva el total que mando el productor', async () => {
   assert.equal((await guarda([op('A', { aduanaBs: 100.004, otrosBs: 50, totalBs: 150 })])).op[0].totalBs, 150);
 });
@@ -154,13 +185,29 @@ test('rechaza calculadoEl vacio', () => rechaza([op('A', { calculadoEl: '' })], 
 test('rechaza calculadoEl que no es fecha', () => rechaza([op('A', { calculadoEl: 'ayer' })], /calculadoEl/));
 test('rechaza calculadoEl con fecha imposible', () => rechaza([op('A', { calculadoEl: '2026-02-31' })], /calculadoEl/));
 test('rechaza calculadoEl con basura despues de la fecha', () => rechaza([op('A', { calculadoEl: '2026-12-09 <script>alert(1)</script>' })], /calculadoEl/));
-test('rechaza calculadoEl con hora seguida de HTML', () => rechaza([op('A', { calculadoEl: '2026-12-09T10:00<b>x</b>' })], /calculadoEl/));
-test('rechaza calculadoEl con hora de mas de 20 caracteres', () => rechaza([op('A', { calculadoEl: '2026-12-09T' + '1'.repeat(21) })], /calculadoEl/));
+const hoyISO = () => new Date().toISOString().slice(0, 10);
+const diasAtras = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+const diasAdelante = n => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+test('rechaza calculadoEl con T y solo signos', () => rechaza([op('A', { calculadoEl: hoyISO() + 'T+++++' })], /calculadoEl/));
+test('rechaza calculadoEl con hora fuera de rango (25:99:99)', () => rechaza([op('A', { calculadoEl: hoyISO() + 'T25:99:99' })], /calculadoEl/));
+test('rechaza calculadoEl con minutos fuera de rango', () => rechaza([op('A', { calculadoEl: hoyISO() + 'T10:60:00' })], /calculadoEl/));
+test('rechaza calculadoEl del anio 9999', () => rechaza([op('A', { calculadoEl: '9999-12-31' })], /calculadoEl/));
+test('rechaza calculadoEl del anio 1999', () => rechaza([op('A', { calculadoEl: '1999-12-31' })], /calculadoEl/));
+test('rechaza calculadoEl de hace mas de dos anios', () => rechaza([op('A', { calculadoEl: diasAtras(800) })], /calculadoEl/));
+test('acepta calculadoEl de hace un anio', async () => { assert.equal((await guarda([op('A', { calculadoEl: diasAtras(365) })])).op.length, 1); });
+test('rechaza calculadoEl en el futuro (dentro de 5 dias)', () => rechaza([op('A', { calculadoEl: diasAdelante(5) })], /calculadoEl/));
+test('acepta calculadoEl de hoy con hora y zona', async () => {
+  assert.equal((await guarda([op('A', { calculadoEl: hoyISO() + 'T08:30:00-04:00' })])).op.length, 1);
+});
+test('rechaza calculadoEl con hora seguida de HTML', () => rechaza([op('A', { calculadoEl: hoyISO() + 'T10:00<b>x</b>' })], /calculadoEl/));
+test('rechaza calculadoEl con hora de mas de 20 caracteres', () => rechaza([op('A', { calculadoEl: hoyISO() + 'T' + '1'.repeat(21) })], /calculadoEl/));
 test('acepta calculadoEl AAAA-MM-DD y lo guarda tal cual', async () => {
-  assert.equal((await guarda([op('A', { calculadoEl: '2026-12-09' })])).op[0].calculadoEl, '2026-12-09');
+  const d = diasAtras(1);
+  assert.equal((await guarda([op('A', { calculadoEl: d })])).op[0].calculadoEl, d);
 });
 test('acepta calculadoEl con hora ISO', async () => {
-  assert.equal((await guarda([op('A', { calculadoEl: '2026-12-09T10:30:00.000Z' })])).op[0].calculadoEl, '2026-12-09T10:30:00.000Z');
+  const d = diasAtras(1) + 'T10:30:00.000Z';
+  assert.equal((await guarda([op('A', { calculadoEl: d })])).op[0].calculadoEl, d);
 });
 
 // forma guardada
@@ -208,15 +255,67 @@ test('un POST rechazado no toca ni el conjunto ni el respaldo', async () => {
   assert.equal(env.kv.has(K + ':prev'), false);
 });
 
+test('un POST repetido (reintento) no destruye el respaldo', async () => {
+  const env = entorno();
+  await post(env, { key: 'lbp_x', operaciones: [op('A'), op('B')] });
+  await post(env, { key: 'lbp_x', operaciones: [op('A')] });
+  await post(env, { key: 'lbp_x', operaciones: [op('A')] });
+  assert.deepEqual(JSON.parse(env.kv.get(K + ':prev')).operaciones.map(o => o.operacion), ['A', 'B']);
+});
+test('GET ?prev=1 devuelve el conjunto anterior', async () => {
+  const env = entorno();
+  await post(env, { key: 'lbp_x', operaciones: [op('A'), op('B')] });
+  await post(env, { key: 'lbp_x', operaciones: [op('A')] });
+  const g = await get(env, '/despacho-fondos?key=lbp_x&prev=1');
+  assert.deepEqual(g.operaciones.map(o => o.operacion), ['A', 'B']);
+  assert.deepEqual((await get(env, '/despacho-fondos?key=lbp_x')).operaciones.map(o => o.operacion), ['A']);
+});
+test('GET ?prev=1 sin respaldo devuelve lista vacia', async () => {
+  assert.deepEqual((await get(entorno(), '/despacho-fondos?key=lbp_x&prev=1')).operaciones, []);
+});
+test('GET ?prev=1 con key invalida se rechaza y no filtra el respaldo', async () => {
+  const env = entorno();
+  env.kv.set('despfondos:otra:prev', JSON.stringify({ operaciones: [op('SECRETA')] }));
+  const g = await get(env, '/despacho-fondos?key=otra&prev=1');
+  assert.equal(g.error, 'Key no valida');
+  assert.deepEqual(g.operaciones, []);
+});
+test('quitadas no da falsos por mayusculas (viejo b, nuevo B)', async () => {
+  const env = entorno();
+  await post(env, { key: 'lbp_x', operaciones: [op('b')] });
+  assert.deepEqual((await post(env, { key: 'lbp_x', operaciones: [op('B')] })).quitadas, []);
+});
+test('JSON invalido: mensaje fijo, sin detalle del error', async () => {
+  const res = await W.fetch(new Request('https://w.test/despacho-fondos', { method: 'POST', body: '{"key":"lbp_x",' }), entorno());
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { error: 'JSON invalido' });
+});
+test('GET sin key: Falta key', async () => {
+  const g = await get(entorno(), '/despacho-fondos');
+  assert.equal(g.error, 'Falta key');
+  assert.deepEqual(g.operaciones, []);
+});
+
 // frontera con el lector (analisis de despachos)
-test('lo guardado coincide con lo que lee el analisis de despachos', async () => {
-  // el lector, copiado de worker.js: se verifica que siga igual y se ejecuta sobre lo guardado
-  const lector = "const lista = f ? (JSON.parse(f).operaciones || []) : [];\n" +
-    "    operaciones = lista.map(function (o) { return o && o.operacion; }).filter(function (o) { return typeof o === 'string' && o; }).slice(0, 60);";
-  assert.ok(SRC.includes(lector), 'el lector cambio: revisar el contrato despfondos');
-  const { env } = await guarda([op('Mango oct-26'), op('CK FW27', { nivel: 'SUPUESTO' })]);
-  const f = env.kv.get(K);
-  const lista = f ? (JSON.parse(f).operaciones || []) : [];
-  const operaciones = lista.map(function (o) { return o && o.operacion; }).filter(function (o) { return typeof o === 'string' && o; }).slice(0, 60);
-  assert.deepEqual(operaciones, ['Mango oct-26', 'CK FW27']);
+test('de extremo a extremo: lo que se POSTea llega al prompt del analisis de despachos', async () => {
+  const fetchOriginal = globalThis.fetch;
+  const prompts = [];
+  try {
+    const env = entorno();
+    env.BRIEFING_KEY = 'bk'; env.ANTHROPIC_API_KEY = 'x';
+    env.BRIEFING_SERVICE = { fetch: async () => new Response(JSON.stringify({ actualizado: 'x', fresco: true, hilos: [
+      { ref: 'CMI1', asunto: 'Asunto', con_codigo: true, correos: [{ id: 'm1', fecha: '2026-12-01', de: 'a@b.test', texto: 'El barco llega el 15/12/2026.' }] }] }), { status: 200 }) };
+    const r = await post(env, { key: 'lbp_x', operaciones: [op('Operacion Unica Zeta 77')] });
+    assert.equal(r.ok, true);
+    globalThis.fetch = async (u, init) => {
+      assert.match(String(u), /api\.anthropic\.com/);
+      prompts.push(JSON.parse(String(init.body)).messages[0].content);
+      return new Response(JSON.stringify({ content: [{ type: 'text', text: '{"hilos":[]}' }] }), { status: 200 });
+    };
+    const res = await W.fetch(new Request('https://w.test/despacho-updates?key=lbp_x'), env);
+    assert.equal(res.status, 200);
+    await res.json();
+    assert.ok(prompts.length > 0, 'el analisis debia llamar al modelo (falso)');
+    assert.ok(prompts.some(p => p.includes('Operacion Unica Zeta 77')), 'el nombre de la operacion guardada no llego al prompt');
+  } finally { globalThis.fetch = fetchOriginal; }
 });
