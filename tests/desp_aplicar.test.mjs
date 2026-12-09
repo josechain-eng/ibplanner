@@ -1060,3 +1060,65 @@ test('codigos con 9 en el numero y en el anio', () => {
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 059 29' })], HOY)), 'IMP-059-29');
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI187-99' })], HOY)), 'CMI187-99');
 });
+
+// ================= Ronda 2 =================
+test('forzar con el MISMO codigo que ya tiene el despacho lo deja fijado por una persona', () => {
+  const r = aplicar(BASE({ embarque: 'CMI187', embarqueAuto: true }), [acc({}, { forzarEmbarque: true })], HOY);
+  assert.equal(imp0(r).embarqueAuto, false);
+  assert.equal(emb(r), 'CMI187');
+  // sin forzar, la marca de inferido no se toca
+  const r2 = aplicar(BASE({ embarque: 'CMI187', embarqueAuto: true }), [acc({})], HOY);
+  assert.equal(imp0(r2).embarqueAuto, true);
+});
+
+test('canon: numero cero y anio imposible no son codigos', () => {
+  for (const ref of ['CMI0', 'CMI00', 'CTI000', 'IMP-0-00', 'IMP-052-00', 'IMP-052-19', 'IMP-000-26', 'VBR-IMP-052-00', 'VBR-IMP-0-26']) {
+    assert.equal(emb(aplicar(BASE(), [acc({}, { ref })], HOY)), undefined, ref);
+  }
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'IMP-052-20' })], HOY)), 'IMP-052-20');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI10' })], HOY)), 'CMI10');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI187 26' })], HOY)), 'CMI187-26');
+});
+
+test('un embarque guardado con espacios alrededor es el mismo que el ref limpio', () => {
+  const r = aplicar(BASE({ embarque: ' CMI187 ' }), [acc({ etaArica: '2026-12-15' })], HOY);
+  assert.equal(imp0(r).etaArica, '2026-12-15');
+  assert.deepEqual(r.avisos, []);
+});
+
+test('un embarque guardado que no es texto (numero, objeto) bloquea con aviso, no lanza', () => {
+  for (const e of [187, { codigo: 'CMI187' }, true]) {
+    let r;
+    assert.doesNotThrow(() => { r = aplicar(BASE({ embarque: e }), [acc({ etaArica: '2026-12-15' })], HOY); }, JSON.stringify(e));
+    assert.equal(imp0(r).etaArica, '', JSON.stringify(e));
+    assert.equal(r.avisos.length, 1, JSON.stringify(e));
+  }
+});
+
+test('un embarque heredado que no es codigo ("cmi 187 pagos") bloquea a un hilo con codigo', () => {
+  const r = aplicar(BASE({ embarque: 'cmi 187 pagos' }), [acc({ etaArica: '2026-12-15' })], HOY);
+  assert.equal(imp0(r).etaArica, '');
+  assert.equal(emb(r), 'cmi 187 pagos');
+  assert.match(r.avisos[0].motivo, /cmi 187 pagos/);
+  // y forzando si se reescribe
+  const f = aplicar(BASE({ embarque: 'cmi 187 pagos' }), [acc({ etaArica: '2026-12-15' }, { forzarEmbarque: true })], HOY);
+  assert.equal(emb(f), 'CMI187');
+  assert.equal(imp0(f).etaArica, '2026-12-15');
+});
+
+test('forzar con un ref sin codigo tampoco reescribe la operacion', () => {
+  const r = aplicar(BASE({ embarque: 'CMI999', operacion: 'vieja' }), [acc({}, { ref: 'CMI187 pagos', forzarEmbarque: true, operacion: 'nueva' })], HOY);
+  assert.equal(imp0(r).operacion, 'vieja');
+  assert.equal(emb(r), 'CMI999');
+});
+
+test('bl: primer caracter 1 a 8 tambien entra', () => {
+  for (const d of '12345678') assert.equal(imp0(run({ bl: d + 'ABCD' })).bl, d + 'ABCD', d);
+});
+
+test('la clave de dedup no mezcla id y texto: (a, bc) y (ab, c) son dos citas', () => {
+  const r = aplicar(BASE(), [acc({}, { hechos: [hecho({ id: 'a', texto: 'bc' }), hecho({ id: 'ab', texto: 'c' })] })], HOY);
+  assert.equal(r.despachoHechos.length, 2);
+  const r2 = aplicar(BASE(), [acc({}, { ref: 'x', hechos: [hecho({ id: 'a', texto: 'bc' })] }), acc({}, { ref: 'xa', hechos: [hecho({ id: 'bc', texto: 'bc' })] })], HOY);
+  assert.equal(r2.despachoHechos.length, 2);
+});

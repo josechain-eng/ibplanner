@@ -2921,9 +2921,10 @@ window._despAplicar = function(data, acciones, hoy){
   var canon = function(r){
     var m = /^(CMI|CTI|IMP|(VBR)[\s-]*IMP)[\s-]*(\d+)(?:[\s-]+(\d{2}))?$/i.exec(String(r).trim());
     if (!m) return null;
+    if (!/[1-9]/.test(m[3])) return null;               // numero cero: no es un codigo
     var pre = m[2] ? 'VBR-IMP' : m[1].toUpperCase();
     if (pre === 'CMI' || pre === 'CTI') return pre + m[3] + (m[4] ? '-' + m[4] : '');
-    return m[4] ? pre + '-' + m[3] + '-' + m[4] : null;
+    return (m[4] && +m[4] >= 20) ? pre + '-' + m[3] + '-' + m[4] : null;   // el anio, desde 2020
   };
   var clave = function(emb, id, texto){ return emb+'\u0001'+id+'\u0001'+texto; };
   var visto = Object.create(null);
@@ -2971,6 +2972,8 @@ window._despAplicar = function(data, acciones, hoy){
         if (code && (!nuevo.embarque || (forzar && actual !== code))) {
           var embViejo = nuevo.embarque || '';
           nuevo.embarque = code; nuevo.embarqueAuto = !forzar; puesto('embarque', embViejo, code);
+        } else if (code && forzar) {
+          nuevo.embarqueAuto = false;   // una persona lo confirmo, aunque coincida con lo inferido
         }
         var opOk = typeof a.operacion === 'string' && a.operacion.trim() && a.operacion.length <= 200;
         if (opOk && (!nuevo.operacion || (forzar && code && nuevo.operacion !== a.operacion))) {
