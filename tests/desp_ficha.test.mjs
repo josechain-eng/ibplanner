@@ -778,6 +778,70 @@ test('un codigo con año (CMI187-26) se reconoce igual con guion, espacio o sin 
 });
 
 // ---------------------------------------------------------------------------
+// ronda 3: ImportsScreen renderizada de verdad, para probar el cableado por conducta
+// ---------------------------------------------------------------------------
+function renderImports({ data, filtro = '', estado = '', fondosEstado, ficha: fichaId = null, win: w = win }) {
+  const stub = { createElement: (type, p, ...kids) => ({ type, props: p || {}, kids: kids.flat(Infinity) }) };
+  const cola = ['despachos', false, null, filtro, estado, false, null, '', {}, fondosEstado, fichaId];   // el orden de los useState
+  const useState = (ini) => [cola.length ? cola.shift() : ini, () => {}];
+  const cualquiera = new Proxy(function () {}, { get: () => cualquiera, apply: () => cualquiera });
+  const portapapeles = [];
+  const marcas = { DespachoFicha() {}, CampoTributos() {}, AccionesDespacho() {}, DespachosSinVincular() {} };
+  const globales = Object.assign({ React: stub, useState, useEffect: () => {}, window: w, localStorage: { getItem: () => '' },
+    fetch: () => Promise.reject(new Error('x')), navigator: { clipboard: { writeText: (t) => portapapeles.push(t) } }, alert: () => {}, IMPORT_STATUS_COLORS: {},
+    _impNum, _impAutoriz, _impHoy, _impDiasLimite, _slicedToArray: (a) => a }, marcas);
+  const ambito = new Proxy(globales, { has: (t, k) => typeof k === 'string' && k !== 'arguments',
+    get: (t, k) => (typeof k === 'symbol' ? undefined : (k in t ? t[k] : cualquiera)) });
+  const Comp = new Function('__a', 'with (__a) { ' + IMPORTS_SRC + '; return ImportsScreen; }')(ambito);
+  const arbol = Comp({ data, setData: () => {} });
+  return { arbol, portapapeles, marcas };
+}
+const espiar = (nombre) => { const reg = []; const w = Object.create(win); w[nombre] = (...a) => { reg.push(a); return win[nombre](...a); }; return { w, reg }; };
+const datosPant = () => ({ imports: [imp({ id: 'imp_b', clientId: 'cl_boss', status: 'RECIBIDO' }), imp({ id: 'imp_h', clientId: 'cl_hugo', status: 'PENDIENTE', operacion: 'AEREO' })], clients, despachoHechos: [] });
+
+test('ImportsScreen le pasa a la pantalla los fondos que cargo, no nulos', () => {
+  const F = fondos();
+  const { w, reg } = espiar('_despPantalla');
+  renderImports({ data: datosPant(), fondosEstado: F, win: w });
+  assert.equal(reg.length, 1);
+  assert.equal(reg[0][1], F, 'los fondos del estado llegan tal cual');
+  assert.equal(reg[0][0].imports.length, 2);
+});
+
+test('el boton Exportar CSV copia lo filtrado: con el filtro de marca puesto, solo esa marca', () => {
+  const F = fondos();
+  const { arbol, portapapeles } = renderImports({ data: datosPant(), filtro: 'hugo', fondosEstado: F });
+  const boton = nodos(arbol).find(n => n.type === 'button' && /Exportar CSV/.test(n.kids.join('')));
+  assert.ok(boton, 'hay boton de exportar');
+  boton.props.onClick();
+  assert.equal(portapapeles.length, 1);
+  const filas = portapapeles[0].split('\n');
+  assert.equal(filas.length, 2, 'cabecera + 1 fila: solo Hugo');
+  assert.ok(filas[1].startsWith('Hugo,'), filas[1]);
+  const todas = renderImports({ data: datosPant(), fondosEstado: F });
+  nodos(todas.arbol).find(n => n.type === 'button' && /Exportar CSV/.test(n.kids.join(''))).props.onClick();
+  assert.equal(todas.portapapeles[0].split('\n').length, 3, 'sin filtro: las dos');
+  // y con los fondos puestos: el monto del calculo sale en el CSV copiado
+  assert.ok(todas.portapapeles[0].includes('12500'));
+});
+
+test('la ficha abierta recibe el despacho elegido, con sus fondos, y no un vacio', () => {
+  const F = fondos();
+  const { arbol, marcas } = renderImports({ data: datosPant(), fondosEstado: F, ficha: 'imp_b' });
+  const f = nodos(arbol).find(n => n.type === marcas.DespachoFicha);
+  assert.ok(f, 'se dibuja la ficha');
+  assert.ok(f.props.vm && f.props.vm.ok === true, 'la ficha recibe una vista valida');
+  assert.equal(f.props.vm.fondo.totalBs, 12500, 'con los fondos calculados');
+  assert.equal(f.props.vm.marca, 'Boss');
+  assert.equal(f.props.vm.operacion, 'MARITIMO', 'del despacho que se pidio');
+  const otra = renderImports({ data: datosPant(), fondosEstado: F, ficha: 'imp_h' });
+  const vh = nodos(otra.arbol).find(n => n.type === otra.marcas.DespachoFicha).props.vm;
+  assert.deepEqual([vh.marca, vh.operacion, vh.fondo], ['Hugo', 'AEREO', null], 'otro despacho, otra ficha');
+  const ninguna = renderImports({ data: datosPant(), fondosEstado: F, ficha: null });
+  assert.ok(!nodos(ninguna.arbol).some(n => n.type === ninguna.marcas.DespachoFicha), 'sin ficha elegida no hay ficha');
+});
+
+// ---------------------------------------------------------------------------
 // el cableado de ImportsScreen (lectura del fuente: solo prueba que esta conectado, no que funcione)
 // ---------------------------------------------------------------------------
 const IMPORTS = corte('var ImportsScreen = function ImportsScreen(', '\n};\n');
