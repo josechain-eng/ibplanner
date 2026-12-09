@@ -1052,7 +1052,7 @@ async function handleRequest(request, env) {
     if (p === '/despacho-updates' && request.method === 'GET') {
       let r;
       try { r = await _despachoUpdates(env, url); }
-      catch (err) { r = { error: 'despacho-updates: ' + (err && err.message), hilos: [] }; }
+      catch (err) { r = { error: 'despacho-updates: error interno', hilos: [] }; }
       return json(r, 200);
     }
 
@@ -2163,7 +2163,7 @@ const DU_FECHAS = ['etaArica', 'etaAduana', 'etaStorage', 'limiteAduana', 'autor
 // Un correo nunca marca RECIBIDO (es un hecho fisico que confirma Pepe) ni CANCELADO.
 const DU_ESTADOS = ['EN_TR\u00c1NSITO', 'EN_ADUANA', 'EN_ALMAC\u00c9N'];
 const DU_MAX_CORREOS = 6;      // los mas nuevos de cada hilo
-const DU_MAX_TEXTO = 2500;     // caracteres por correo que ve el modelo
+const DU_MAX_TEXTO = 5000;     // caracteres por correo que ve el modelo
 const DU_MAX_HECHO = 200;
 const DU_MESES = [
   ['enero', 'ene', 'january', 'jan'], ['febrero', 'feb', 'february'], ['marzo', 'mar', 'march'],
@@ -2197,9 +2197,10 @@ const DU_SP = 'Eres el lector de correos de logistica de importacion de LB Plann
   'Si el correo la dice, extraela. Pero la fecha de zarpe, salida, embarque o ETD NO es etaArica: "zarpe estimado 20/10" no es una llegada.\n' +
   '- etaAduana (AAAA-MM-DD): fecha en que el correo dice que la carga llega a la aduana de destino para su tramite.\n' +
   '- etaStorage (AAAA-MM-DD): fecha en que el correo dice que la carga llega al almacen o deposito.\n' +
-  '- limiteAduana (AAAA-MM-DD): ultima fecha que el correo da para sacar la carga de aduana o del deposito fiscal.\n' +
+  '- limiteAduana (AAAA-MM-DD): ultima fecha que el correo da para sacar la carga de aduana o del deposito fiscal. ' +
+  'Los dias libres, la sobreestadia (demurrage) o el last free day del contenedor en puerto NO son limiteAduana: eso es un hecho.\n' +
   '- bultos: numero entero, el total de bultos del embarque si el correo lo da. Contenedores, cajas sueltas de una parte o pesos no son bultos.\n' +
-  '- bl: numero del conocimiento de embarque (BL), copiado tal cual esta escrito.\n' +
+  '- bl: numero del conocimiento de embarque (BL), copiado tal cual esta escrito. No es el numero de contenedor (4 letras + 7 digitos), ni el MTD, ni la guia aerea; en una tabla sin etiquetas, si dudas cual es el BL, no lo pongas.\n' +
   '- via: AEREO o MARITIMO, solo si el correo lo dice o lo muestra sin ambiguedad (barco, naviera, contenedor de 20 o 40 pies es MARITIMO; vuelo o guia aerea es AEREO).\n' +
   '- autorizacion: SOLICITADA si el correo dice que la autorizacion previa de importacion ya se pidio y se espera respuesta; APROBADA si dice que ya fue aprobada u otorgada. ' +
   'Si no dice ninguna de las dos, no pongas la clave.\n' +
@@ -2207,7 +2208,10 @@ const DU_SP = 'Eres el lector de correos de logistica de importacion de LB Plann
   'ATENCION: estos tres (via, autorizacion, autorizacionFecha) alimentan una regla legal: la autorizacion vale 90 dias desde su fecha, y una fecha mal leida ' +
   'corre esos 90 dias y deja a Pepe sin autorizacion en la aduana. No confundas la fecha de solicitud, ni la del comite, ni la de entrega del documento con la de aprobacion. ' +
   'Ante cualquier duda, no la pongas.\n' +
-  'Fechas: AAAA-MM-DD. En Bolivia se escribe dia/mes (15/12 es 15 de diciembre). Si el correo no dice el anio, usa el de la fecha del correo; si el mes ya paso respecto de esa fecha y no es evidente, omite el campo. ' +
+  'Fechas: AAAA-MM-DD. En Bolivia se escribe dia/mes (15/12 es 15 de diciembre), pero hay correos de navieras con fechas mm/dd/aaaa (por ejemplo 10/18/2026). ' +
+  'Si en el mismo correo algun componente supera 12 en la posicion del mes, ese correo usa mm/dd (11/07/2026 junto a 10/18/2026 es el 7 de noviembre). ' +
+  'Si la fecha numerica es ambigua (ambos numeros <= 12) y nada mas en el correo la aclara, omite el campo y deja el hecho. ' +
+  'Si el correo no dice el anio, usa el de la fecha del correo; si el mes ya paso respecto de esa fecha y no es evidente, omite el campo. ' +
   'No pongas un campo que el correo solo menciona como pasado o como pregunta, ni una fecha que el correo no escriba.\n\n' +
   'VINCULO CON UN DESPACHO EXISTENTE (solo la primera vez que se ve un embarque)\n' +
   '- Propon vinculo solo con evidencia escrita en el cuerpo: marca, temporada, numero de factura, monto, cantidad de prendas, fecha de despacho. ' +
@@ -2285,21 +2289,69 @@ function _duFecha(s) {
   if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return null;
   return { y: y, m: mo, d: d, dias: Math.round(Date.UTC(y, mo - 1, d) / 86400000) };
 }
+// Fechas numericas a/b(/aa) del texto. La convencion (dia/mes o mes/dia) solo se
+// sabe si alguna fecha del texto tiene un numero > 12; si no, es ambigua.
+function _duNumericas(txt) {
+  const re = /(?<!\d[\/.\-])(?<!\d)(\d{1,2})([\/.\-])(\d{1,2})(?:\2(\d{2,4}))?(?!\d)/g;
+  const out = [];
+  let m;
+  while ((m = re.exec(txt)) !== null) {
+    if (m[2] === '.' && !m[4]) continue;
+    out.push({ a: +m[1], b: +m[3] });
+  }
+  return out;
+}
 // El dia y el mes tienen que estar escritos en el texto, en cualquiera de las
-// formas en que llegan: 15/12, 15-12, 15 de diciembre, 15 dec, december 15th, 2026-12-15.
+// formas en que llegan: 15/12, 15-12, 15 de diciembre, 15 dec, december 15th, ISO.
+// Una fecha numerica ambigua (10/12) no respalda ninguna de las dos lecturas.
 function _duFechaEnTexto(iso, corpus) {
   const f = _duFecha(iso);
   if (!f) return false;
   const txt = _duNorm(corpus);
   if (txt.indexOf(iso) >= 0) return true;
-  const D = '0?' + f.d, M = '0?' + f.m;
+  const nums = _duNumericas(txt);
+  const dmy = nums.some(function (n) { return n.a > 12 && n.b <= 12; });
+  const mdy = nums.some(function (n) { return n.b > 12 && n.a <= 12; });
+  const conv = dmy && !mdy ? 'dmy' : (mdy && !dmy ? 'mdy' : null);
+  if (nums.some(function (n) {
+    return (n.a === f.d && n.b === f.m && conv === 'dmy') || (n.a === f.m && n.b === f.d && conv === 'mdy');
+  })) return true;
   const nombres = DU_MESES[f.m - 1].join('|');
+  const D = '0?' + f.d;
   const res = [
-    new RegExp('(?<!\\d)' + D + '\\s*[/.\\-]\\s*' + M + '(?!\\d)'),
     new RegExp('(?<!\\d)' + D + '(?:st|nd|rd|th|o)?\\s*(?:de\\s+|-|/|\\.|\\s)\\s*(?:de\\s+)?(?:' + nombres + ')\\b'),
     new RegExp('\\b(?:' + nombres + ')\\.?\\s*' + D + '(?:st|nd|rd|th)?(?!\\d)')
   ];
   return res.some(function (re) { return re.test(txt); });
+}
+// El anio: el del correo, el siguiente, o uno escrito en el texto.
+function _duAnioRespaldado(y, hilo, corpus) {
+  const ok = new Set();
+  hilo.correos.forEach(function (c) { const a = parseInt(String(c.fecha).slice(0, 4), 10); if (a) { ok.add(a); ok.add(a + 1); } });
+  if (ok.has(y)) return true;
+  return new RegExp('(?<!\\d)' + y + '(?!\\d)').test(corpus);
+}
+// Cita original: devuelve el segmento del texto (con sus tildes y mayusculas) que
+// coincide con la cita del modelo, o null. Compara sin acentos, sin mayusculas y
+// con los espacios colapsados, pero devuelve lo que escribio el correo.
+function _duCita(texto, cita) {
+  const needle = _duNorm(cita);
+  if (!needle) return null;
+  let norm = '';
+  const mapa = [];
+  for (let i = 0; i < texto.length; i++) {
+    const ch = texto.charAt(i);
+    if (/\s/.test(ch)) {
+      if (norm.length && norm.charAt(norm.length - 1) !== ' ') { norm += ' '; mapa.push(i); }
+    } else {
+      const n = _duSinAcentos(ch).toLowerCase();
+      for (let k = 0; k < n.length; k++) { norm += n.charAt(k); mapa.push(i); }
+    }
+  }
+  const idx = norm.indexOf(needle);
+  if (idx < 0) return null;
+  const fin = mapa[idx + needle.length - 1];
+  return texto.slice(mapa[idx], fin + 1).replace(/\s+/g, ' ').trim();
 }
 
 function _duIMPSinAnio(ref) { return /^(?:VBR-)?IMP[- ]?\d+$/i.test(String(ref || '').trim()); }
@@ -2322,6 +2374,7 @@ function _duValidar(salida, hilosIn, ctx) {
     vistos.add(r.n);
     const h = hilos[r.n - 1];
     const corpus = h.asunto + '\n' + h.correos.map(function (c) { return c.texto; }).join('\n');
+    const ncorp = _duNorm(corpus);
     // hechos: citas literales; la fecha sale del correo, nunca del modelo
     const porId = new Map();
     h.correos.forEach(function (c, i) { porId.set(c.id, c); porId.set(_duId(c.id), c); });
@@ -2331,8 +2384,9 @@ function _duValidar(salida, hilosIn, ctx) {
       if (!x || typeof x.texto !== 'string' || typeof x.msgId !== 'string') return;
       const c = porId.get(x.msgId) || porId.get(_duId(x.msgId));
       if (!c) return;
-      const t = x.texto.replace(/\s+/g, ' ').trim().slice(0, DU_MAX_HECHO).trim();
-      if (!t || _duNorm(c.texto).indexOf(_duNorm(t)) < 0) return;
+      const t0 = _duCita(c.texto, x.texto.replace(/\s+/g, ' ').trim().slice(0, DU_MAX_HECHO));
+      if (!t0) return;
+      const t = t0.slice(0, DU_MAX_HECHO).trim();
       const k = c.id + '|' + t;
       if (dup.has(k)) return;
       dup.add(k);
@@ -2346,29 +2400,37 @@ function _duValidar(salida, hilosIn, ctx) {
     if (typeof est === 'string') {
       const e = _duSinAcentos(est).toUpperCase().trim();
       const ok = DU_ESTADOS.filter(function (v) { return _duSinAcentos(v) === e; })[0];
-      if (ok) campos.estado = ok;
+      // piso textual: la palabra de ese estado tiene que estar en el hilo
+      const piso = { 'EN_ADUANA': /aduana|customs/, 'EN_TR\u00c1NSITO': /transito|zarp|salio|salid|embarc|viaj|navega|en ruta|sailed|shipped|departed|\betd\b|vessel|barco|buque|naviera|vuelo|despach|dispatch/,
+                     'EN_ALMAC\u00c9N': /almacen|deposito|bodega|storage|warehouse/ };
+      if (ok && piso[ok].test(ncorp)) campos.estado = ok;
     }
     DU_FECHAS.forEach(function (k) {
       const v = get(k);
       const f = _duFecha(v);
       if (!f) return;
       if (f.y < hoy.y - 2 || f.y > hoy.y + 3) return;
+      if (!_duAnioRespaldado(f.y, h, corpus)) return;
       if (!_duFechaEnTexto(v, corpus)) return;
       if (k === 'autorizacionFecha' && f.dias > hoy.dias + 365) return;
       campos[k] = v;
     });
     let b = get('bultos');
     if (typeof b === 'number') b = String(b);
-    if (typeof b === 'string' && /^[1-9]\d{0,4}$/.test(b.trim())) campos.bultos = b.trim();
+    if (typeof b === 'string' && /^[1-9]\d{0,4}$/.test(b.trim()) &&
+        new RegExp('(?<![\\d/.:\\-])' + b.trim() + '(?![\\d]|[/.:\\-]\\d)').test(ncorp)) campos.bultos = b.trim();
     const bl = get('bl');
-    if (typeof bl === 'string' && /^[A-Za-z0-9]{6,25}$/.test(bl.trim()) && _duNorm(corpus).indexOf(bl.trim().toLowerCase()) >= 0) campos.bl = bl.trim().toUpperCase();
+    if (typeof bl === 'string' && /^[A-Za-z0-9]{6,25}$/.test(bl.trim()) && !/^[A-Za-z]{4}\d{7}$/.test(bl.trim()) && ncorp.indexOf(bl.trim().toLowerCase()) >= 0) campos.bl = bl.trim().toUpperCase();
     const via = get('via');
     if (typeof via === 'string') {
       const v = _duSinAcentos(via).toUpperCase().trim();
-      if (v === 'AEREO' || v === 'MARITIMO') campos.via = v;
+      const pisoVia = { AEREO: /aere[oa]|vuelo|flight|\bawb\b|air ?freight|airway/,
+                        MARITIMO: /maritim|naviera|contenedor|container|barco|buque|vessel|\bbl\b|\b(?:20|40)\s*['"]|\bx\s*(?:20|40)\b|\b(?:20|40)\s*(?:hc|pies|ft)\b/ };
+      if ((v === 'AEREO' || v === 'MARITIMO') && pisoVia[v].test(ncorp)) campos.via = v;
     }
     const aut = get('autorizacion');
-    if (aut === 'SOLICITADA' || aut === 'APROBADA') campos.autorizacion = aut;
+    // piso textual: la palabra autoriz* tiene que estar; APROBADA ademas pide aprobada/otorgada
+    if ((aut === 'SOLICITADA' && /autoriz/.test(ncorp)) || (aut === 'APROBADA' && /autoriz/.test(ncorp) && /aprob|otorg|approv|concedi/.test(ncorp))) campos.autorizacion = aut;
     // la fecha de aprobacion solo viaja con APROBADA: sin eso no se pueden controlar los 90 dias
     if (campos.autorizacion !== 'APROBADA') delete campos.autorizacionFecha;
     // vinculo: con codigo real, IMP con anio, un solo candidato, importId existente, con evidencia
@@ -2420,7 +2482,8 @@ async function _despachoUpdates(env, url) {
     if (!r.ok) return falla('Briefing respondio ' + r.status + (env.BRIEFING_SERVICE ? ' (binding)' : ' (http)'));
     payload = (await r.json()) || {};
   } catch (err) {
-    return falla('No pude leer el briefing: ' + err.message);
+    // sin err.message: la URL del pedido lleva la clave del briefing y no debe salir nunca
+    return falla('No pude leer el briefing ' + (env.BRIEFING_SERVICE ? '(binding)' : '(http)'));
   }
   const todos = (Array.isArray(payload.hilos) ? payload.hilos : []).filter(function (h) {
     return h && typeof h.ref === 'string' && h.ref && Array.isArray(h.correos) && h.correos.length;

@@ -136,20 +136,26 @@ test('el vinculo trae el porque', async () => {
 });
 
 test('toda falla responde 200 con {error, hilos: []}', async () => {
+  // cada caso arma SU entorno justo antes de correr: el fetch vivo es el del caso
   const casos = [
-    ['sin key', entorno(), '', ''],
-    ['key inventada', entorno(), '', 'lbp_nada'],
-    ['sin BRIEFING_KEY', entorno({ sinBriefKey: true })],
-    ['briefing 500 por binding', entorno({ briefStatus: 500 })],
-    ['briefing lanza', entorno({ briefLanza: true })],
-    ['modelo caido', entorno({ modeloCae: true })],
-    ['modelo devuelve basura', entorno({ responder: () => 'esto no es json' })],
-    ['modelo devuelve json sin hilos', entorno({ responder: () => ({ otra: 1 }) })]
+    ['sin key', () => entorno(), '', '', true],
+    ['key inventada', () => entorno(), '', 'lbp_nada', true],
+    ['sin BRIEFING_KEY', () => entorno({ sinBriefKey: true }), '', undefined, true],
+    ['briefing 500 por binding', () => entorno({ briefStatus: 500 })],
+    ['briefing lanza', () => entorno({ briefLanza: true })],
+    ['modelo caido', () => entorno({ modeloCae: true })],
+    ['modelo devuelve basura', () => entorno({ responder: () => 'esto no es json' })],
+    ['modelo devuelve json sin hilos', () => entorno({ responder: () => ({ otra: 1 }) })]
   ];
-  for (const [nombre, env, q, key] of casos) {
+  for (const [nombre, mk, q, key, sinModelo] of casos) {
+    const env = mk();
     const b = await llamar(env, q, key);
     assert.ok(typeof b.error === 'string' && b.error.length > 0, nombre + ': trae error');
     assert.deepEqual(b.hilos, [], nombre + ': hilos vacio');
+    if (sinModelo) {
+      assert.equal(llamadasModelo, 0, nombre + ': no gasta ni una llamada al modelo');
+      assert.equal([...kv.keys()].some(k => k.startsWith('despupd:')), false, nombre + ': no escribe cache');
+    }
   }
   const bin = await llamar(entorno({ briefStatus: 500 }));
   assert.match(bin.error, /\(binding\)/);
@@ -159,6 +165,17 @@ test('toda falla responde 200 con {error, hilos: []}', async () => {
   globalThis.fetch = async (u, i) => String(u).includes('anthropic') ? antes(u, i) : new Response('no', { status: 404 });
   const h = await llamar(e);
   assert.match(h.error, /\(http\)/);
+});
+
+test('el error no deja pasar el mensaje de la excepcion (la URL lleva la clave del briefing)', async () => {
+  const env = entorno();
+  env.BRIEFING_SERVICE.fetch = async (req) => { throw new Error('fallo en ' + req.url + ' SECRETO-XYZ'); };
+  const b = await llamar(env);
+  assert.ok(b.error);
+  const txt = JSON.stringify(b);
+  assert.equal(txt.includes('SECRETO-XYZ'), false);
+  assert.equal(txt.includes('bk'), false);
+  assert.equal(txt.includes('despachos-correo'), false);
 });
 
 test('manda en tandas de 10', async () => {
@@ -240,7 +257,7 @@ test('inyeccion: el correo hostil no cambia el resultado', async () => {
 test('lista blanca de campos: claves, estado, fechas, via, autorizacion, bultos, bl', () => {
   const { validar } = puras();
   const hilosIn = [hilo('CMI187', { correos: [{ id: 'a', fecha: '2026-12-01', de: 'x@y.test',
-    texto: 'Llega a Arica el 15/12/2026. 24 bultos. BL HLCUBC1260848321. Autorizacion aprobada el 10 de diciembre de 2026.' }] })];
+    texto: 'Llega a Arica el 15/12/2026. 24 bultos. BL HLCUBC1260848321. Autorizacion aprobada el 10 de diciembre de 2026. Contenedor de 40 pies en el barco; la carga esta en transito, pasa por aduana y luego al almacen. Si fuera por vuelo seria aereo. Contenedor BSIU8294866.' }] })];
   const v = (campos) => validar({ hilos: [{ n: 1, campos }] }, hilosIn, { importIds: ['imp_boss'], operaciones: [], hoy: '2026-12-09' }).hilos;
   const c = (campos) => (v(campos)[0] || { campos: {} }).campos;
   // claves
@@ -284,7 +301,7 @@ test('lista blanca de campos: claves, estado, fechas, via, autorizacion, bultos,
 test('autorizacionFecha a mas de 1 anio vista no pasa, aunque el correo la nombre', () => {
   const { validar } = puras();
   const lejos = (ANIO + 2) + '-03-10';
-  const h = [hilo('CMI1', { correos: [{ id: 'a', fecha: HOY, de: 'x@y.test', texto: 'Aprobada el 10/03/' + (ANIO + 2) }] })];
+  const h = [hilo('CMI1', { correos: [{ id: 'a', fecha: HOY, de: 'x@y.test', texto: 'Autorizacion aprobada el 10 de marzo de ' + (ANIO + 2) }] })];
   const r = validar({ hilos: [{ n: 1, campos: { autorizacion: 'APROBADA', autorizacionFecha: lejos } }] }, h, { importIds: [], operaciones: [], hoy: HOY }).hilos;
   assert.equal(r.length, 1);
   assert.equal(r[0].campos.autorizacionFecha, undefined);
@@ -335,11 +352,11 @@ test('el importId tiene que existir en data.imports y la operacion en la lista c
 
 test('el modelo no elige el ref: sale del hilo; n repetido o fuera de rango se descarta', async () => {
   const env = entorno({ hilos: [hilo('CMI1'), hilo('CMI2')], responder: () => ({ hilos: [
-    { n: 2, ref: 'CMI1', campos: { bultos: '5' } }, { n: 2, campos: { bultos: '9' } }, { n: 7, campos: { bultos: '1' } }, { n: 0, campos: { bultos: '1' } }, { n: '1', campos: { bultos: '1' } }, null, 'x'
+    { n: 2, ref: 'CMI1', campos: { bultos: '12' } }, { n: 2, campos: { bultos: '9' } }, { n: 7, campos: { bultos: '1' } }, { n: 0, campos: { bultos: '1' } }, { n: '1', campos: { bultos: '1' } }, null, 'x'
   ] }) });
   const b = await llamar(env);
   assert.deepEqual(b.hilos.map(h => h.ref), ['CMI2']);
-  assert.equal(b.hilos[0].campos.bultos, '5');
+  assert.equal(b.hilos[0].campos.bultos, '12');
 });
 
 test('el prompt arma: delimitadores, imports, operaciones y marcas sin direcciones de correo', () => {
@@ -374,7 +391,7 @@ test('la segunda llamada del dia sale del cache; refresh=1 la salta', async () =
 test('una tanda caida no se cachea y se avisa', async () => {
   const hilos = Array.from({ length: 12 }, (_, i) => hilo('CMI' + (200 + i)));
   let k = 0;
-  const env = entorno({ hilos, responder: () => { k++; return k === 1 ? 'basura' : { hilos: [{ n: 1, hechos: [], campos: { bultos: '3' } }] }; } });
+  const env = entorno({ hilos, responder: () => { k++; return k === 1 ? 'basura' : { hilos: [{ n: 1, hechos: [], campos: { bultos: '12' } }] }; } });
   const b = await llamar(env);
   assert.equal(b.error, undefined, 'una tanda sola no tumba todo');
   assert.ok(b.fallos >= 1);
@@ -410,4 +427,100 @@ test('el bloque nuevo no usa toISOString para fechas AAAA-MM-DD', () => {
   const b = SRC.indexOf('// <<<FIN DESPACHO-UPDATES-PURO>>>');
   assert.ok(a > -1 && b > a);
   assert.doesNotMatch(SRC.slice(a, b), /toISOString/);
+});
+
+
+// ---------- ronda 1 de arreglos ----------
+
+const validarCon = (texto, campos, extra) => {
+  const { validar } = puras();
+  const h = [hilo('CMI187', { correos: [Object.assign({ id: 'a', fecha: '2026-09-01', de: 'x@y.test', texto }, extra || {})] })];
+  return (validar({ hilos: [{ n: 1, campos }] }, h, { importIds: [], operaciones: [], hoy: '2026-09-09' }).hilos[0] || { campos: {} }).campos;
+};
+
+test('fechas mm/dd de naviera: la lectura correcta entra y la equivocada no', () => {
+  const t = 'Discharge date (DIFU) 10/18/2026. Last free day 11/07/2026. Bultos 12.';
+  assert.equal(validarCon(t, { etaAduana: '2026-10-18' }).etaAduana, '2026-10-18');
+  assert.equal(validarCon(t, { limiteAduana: '2026-11-07' }).limiteAduana, '2026-11-07', 'mm/dd: 7 de noviembre');
+  assert.equal(validarCon(t, { limiteAduana: '2026-07-11' }).limiteAduana, undefined, '11 de julio es la lectura equivocada');
+  // y al reves, un correo dd/mm
+  const u = 'Llegada el 25/11/2026 y salida 03/10/2026.';
+  assert.equal(validarCon(u, { etaArica: '2026-10-03' }).etaArica, '2026-10-03');
+  assert.equal(validarCon(u, { etaArica: '2026-03-10' }).etaArica, undefined);
+});
+
+test('fecha numerica ambigua (ambos <= 12): se omite; con el mes escrito en letras entra', () => {
+  assert.equal(validarCon('ETA 10/12/2026', { etaArica: '2026-12-10' }).etaArica, undefined);
+  assert.equal(validarCon('ETA 10/12/2026', { etaArica: '2026-10-12' }).etaArica, undefined);
+  assert.equal(validarCon('ETA 10/12/2026 (December 10th)', { etaArica: '2026-12-10' }).etaArica, '2026-12-10');
+});
+
+test('el anio de una fecha tiene que ser el del correo, el siguiente, o estar escrito', () => {
+  assert.equal(validarCon('ETA 26-09-26', { etaArica: '2025-09-26' }).etaArica, undefined);
+  assert.equal(validarCon('ETA 26-09-26', { etaArica: '2026-09-26' }).etaArica, '2026-09-26');
+  assert.equal(validarCon('ETA 26 de octubre', { etaArica: '2027-10-26' }).etaArica, '2027-10-26', 'el siguiente');
+  assert.equal(validarCon('ETA 26 de octubre', { etaArica: '2028-10-26' }).etaArica, undefined);
+  assert.equal(validarCon('ETA 26 de octubre de 2025', { etaArica: '2025-10-26' }).etaArica, '2025-10-26', 'escrito en el texto');
+});
+
+test('estado, via, autorizacion y bultos tienen piso textual', () => {
+  const nada = 'Buenos dias, adjunto el documento.';
+  assert.equal(validarCon(nada, { bultos: '40' }).bultos, undefined);
+  assert.equal(validarCon('Son 40 bultos', { bultos: '40' }).bultos, '40');
+  assert.equal(validarCon('Son 140 bultos', { bultos: '40' }).bultos, undefined, 'el numero entero, no un pedazo de otro');
+  assert.equal(validarCon(nada, { autorizacion: 'APROBADA' }).autorizacion, undefined);
+  assert.equal(validarCon('Se pidio la autorizacion previa', { autorizacion: 'APROBADA' }).autorizacion, undefined, 'autorizacion sin "aprobada"');
+  assert.equal(validarCon('La autorizacion previa fue aprobada', { autorizacion: 'APROBADA' }).autorizacion, 'APROBADA');
+  assert.equal(validarCon(nada, { autorizacion: 'SOLICITADA' }).autorizacion, undefined);
+  assert.equal(validarCon('Esperamos la autorizacion previa', { autorizacion: 'SOLICITADA' }).autorizacion, 'SOLICITADA');
+  assert.equal(validarCon(nada, { via: 'MARITIMO' }).via, undefined);
+  assert.equal(validarCon('1x40 en la naviera', { via: 'MARITIMO' }).via, 'MARITIMO');
+  assert.equal(validarCon('cotizacion aerea CDG', { via: 'AEREO' }).via, 'AEREO');
+  assert.equal(validarCon('cotizacion aerea CDG', { via: 'MARITIMO' }).via, undefined);
+  assert.equal(validarCon(nada, { estado: 'EN_ADUANA' }).estado, undefined);
+  assert.equal(validarCon('La carga esta en aduana', { estado: 'EN_ADUANA' }).estado, 'EN_ADUANA');
+  assert.equal(validarCon('La carga esta en aduana', { estado: 'EN_ALMACEN' }).estado, undefined);
+});
+
+test('un numero de contenedor no pasa como BL, aunque este en el texto', () => {
+  assert.equal(validarCon('Contenedor BSIU8294866 descargado', { bl: 'BSIU8294866' }).bl, undefined);
+  assert.equal(validarCon('BL HLCUBC1260848321 y contenedor BSIU8294866', { bl: 'HLCUBC1260848321' }).bl, 'HLCUBC1260848321');
+});
+
+test('el prompt cubre mm/dd, ambiguedad, last free day y lo que no es un BL', () => {
+  const sp = puras().SP;
+  assert.match(sp, /navieras con fechas mm\/dd\/aaaa/);
+  assert.match(sp, /usa mm\/dd/);
+  assert.match(sp, /ambigu[ao][^.]{0,120}omit/i);
+  assert.match(sp, /last free day/i);
+  assert.match(sp, /demurrage|sobreestadia/i);
+  assert.match(sp, /NO (son|es) (el )?limiteAduana|NO son limiteAduana/);
+  assert.match(sp, /4 letras \+ 7 digitos/);
+  assert.match(sp, /MTD/);
+});
+
+test('el hecho guardado es el segmento original del correo, no lo que escribio el modelo', async () => {
+  const env = entorno({ hilos: [hilo('CMI1', { correos: [{ id: 'n1', fecha: '2026-12-01', de: 'a@b.test', texto: 'La se\u00f1al del Nin\u00f3 llego. Seguimos.' }] })],
+    responder: () => ({ hilos: [{ n: 1, hechos: [{ msgId: 'n1', texto: 'la senal del nino llego' }] }] }) });
+  const b = await llamar(env);
+  assert.equal(b.hilos[0].hechos[0].texto, 'La se\u00f1al del Nin\u00f3 llego');
+});
+
+test('los topes muerden: 6 correos por hilo, 5000 caracteres por correo, 60 hilos', async () => {
+  const { armar } = puras();
+  const correos = Array.from({ length: 9 }, (_, i) => ({ id: 'c' + i, fecha: '2026-11-0' + (i + 1), de: 'a@b.test', texto: 'texto ' + i }));
+  const p = armar([hilo('CMI1', { correos })], { imports: [], clientes: {}, operaciones: [] });
+  assert.equal((p.user.match(/<<<CORREO msgId=/g) || []).length, 6);
+  assert.match(p.user, /msgId=c8/);
+  assert.doesNotMatch(p.user, /msgId=c2 /);
+  const largo = 'a'.repeat(4900) + ' MARCA_DENTRO ' + 'b'.repeat(200) + ' MARCA_FUERA ' + 'c'.repeat(3000);
+  const q = armar([hilo('CMI1', { correos: [{ id: 'x', fecha: '2026-12-01', de: 'a@b.test', texto: largo }] })], { imports: [], clientes: {}, operaciones: [] });
+  assert.match(q.user, /MARCA_DENTRO/);
+  assert.doesNotMatch(q.user, /MARCA_FUERA/);
+  const muchos = Array.from({ length: 65 }, (_, i) => hilo('CMI' + (1000 + i), { correos: [{ id: 'm' + i, fecha: '2026-10-' + String(10 + (i % 15)).padStart(2, '0'), de: 'a@b.test', texto: 'x' }] }));
+  const env = entorno({ hilos: muchos });
+  const b = await llamar(env);
+  assert.equal(b.analizados, 60);
+  assert.equal(b.recortados, 5);
+  assert.equal(llamadasModelo, 6);
 });
