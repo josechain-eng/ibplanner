@@ -1249,3 +1249,13 @@ test('A6: "todavia no hay correos de este embarque" no afirma lo que no sabe', (
   assert.ok(!/^Todav[ií]a no hay correos de este embarque\.$/.test(nov.texto), nov.texto);
   assert.match(nov.texto, /puente|le[yí]/i, 'la frase no nombra la otra explicacion: ' + nov.texto);
 });
+
+// ---------- A8: la version sube una vez por rama ----------
+test('A8: la version es 6.00 o mas nueva', () => {
+  // El shell va por stale-while-revalidate: tras un deploy, la primera carga sirve el HTML
+  // anterior. Mirar la version en el modal Cloud & Sync es la UNICA forma de saber si el HTML
+  // nuevo ya cargo, y esta rama cambio el shell. Piso, no numero exacto.
+  const m = HTML.match(/window\.LBP_VERSION = '(\d+)\.(\d+)'/);
+  assert.ok(m, 'no encuentro window.LBP_VERSION');
+  assert.ok(Number(m[1]) * 1000 + Number(m[2]) >= 6000, 'la version quedo por debajo de 6.00: ' + m[0]);
+});
