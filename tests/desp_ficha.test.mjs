@@ -26,17 +26,18 @@ const corte = (ini, fin) => {
 const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\n') + '\nreturn _impAutoriz;')();
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const _impNum = new Function(corte('function _impNum(v) {', '\n}\n') + '\nreturn _impNum;')();
+const _impDiasLimite = new Function(corte('function _impDiasLimite(imp) {', '\n}\n') + '\nreturn _impDiasLimite;')();
 
 const win = {};
 const FUNCIONES = ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar',
   '_despAplicar', '_despEscribe', '_despItemId', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch', '_tpFiltrar',
   '_despClaveEmb', '_despClaveOp', '_despBs', '_despMarcaDe', '_despFondosNorm', '_despFondosTraer', '_despFondoDe', '_despFondoVista', '_despTributos', '_despTributosMarcas',
-  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular'];
+  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular', '_despPantalla'];
 for (const n of FUNCIONES) {
-  new Function('window', '_impAutoriz', '_impHoy', '_impNum', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy, _impNum);
+  new Function('window', '_impAutoriz', '_impHoy', '_impNum', '_impDiasLimite', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy, _impNum, _impDiasLimite);
 }
 const comp = (nombre) => corte('var ' + nombre + ' = function ' + nombre + '(', '\n};\n');
-const COMPONENTES = comp('DespachoFicha') + '\n' + comp('CampoTributos') + '\n' + comp('DespachosSinVincular');
+const COMPONENTES = comp('DespachoFicha') + '\n' + comp('CampoTributos') + '\n' + comp('DespachosSinVincular') + '\n' + comp('AccionesDespacho');
 
 // ---- React de mentira: createElement devuelve el arbol; useState sale de una cola ----
 function montar(nombre, props, estados, extras) {
@@ -86,7 +87,9 @@ test('la bitacora y el despacho se cruzan por el mismo codigo que usa la compuer
   assert.equal(k('IMP-009'), 'IMP-009', 'lo que no es un codigo completo se compara tal cual (en mayusculas)');
   // la clave de lo que guarda la compuerta es la misma que la de lo que se escribe a mano
   const r = win._despAplicar({ imports: [], despachoHechos: [] }, [{ ref: 'cmi 187', hechos: [{ msgId: 'a', fecha: '2026-12-01', texto: 'x' }] }], HOY);
-  assert.equal(k(r.despachoHechos[0].embarque), k('cmi 187'));
+  assert.equal(r.despachoHechos[0].embarque, 'CMI187', 'lo que guarda la compuerta, en su forma canonica (valor literal)');
+  assert.equal(win._despCanon('cmi 187'), 'CMI187');
+  assert.equal(k('cmi 187'), 'CMI187', 'y la ficha compara contra esa misma forma canonica, no contra una propia');
 });
 
 // ---------------------------------------------------------------------------
@@ -496,18 +499,166 @@ test('el CSV lleva embarque, operacion y el calculo, y una coma escrita a mano n
   const filas = csv.split('\n');
   assert.equal(filas.length, 2, 'un salto de linea escrito a mano no parte la fila');
   const cab = filas[0].split(',');
-  for (const c of ['Embarque', 'Operación', 'Fondos calculados Bs', 'Nivel del cálculo']) assert.ok(cab.includes(c), c);
+  for (const c of ['Embarque', 'Operación', 'Nivel del cálculo']) assert.ok(cab.includes(c), c);
+  const COL = cab.findIndex(c => /^Fondos calculados Bs/.test(c));
+  assert.ok(COL > 0 && /por operación/.test(cab[COL]), 'el rótulo dice que el monto es por operación: ' + cab[COL]);
   const fila = filas[1].split(',');
   assert.equal(fila.length, cab.length, 'mismas columnas que el encabezado');
   assert.equal(fila[cab.indexOf('Embarque')], 'CMI187');
   assert.equal(fila[cab.indexOf('Operación')], 'A; B');
-  assert.equal(fila[cab.indexOf('Fondos calculados Bs')], '12500');
+  assert.equal(fila[COL], '12500');
   assert.equal(fila[cab.indexOf('Nivel del cálculo')], 'FIRME');
   assert.equal(fila[cab.indexOf('Tributos Bs')], '1.000', 'lo escrito a mano sigue en su columna');
   const sin = win._despCsv([imp({ operacion: 'otra' })], clients, fondos(), AHORA).split('\n')[1].split(',');
-  assert.equal(sin[cab.indexOf('Fondos calculados Bs')], '');
+  assert.equal(sin[COL], '');
   assert.equal(sin[cab.indexOf('Nivel del cálculo')], '');
   assert.equal(win._despCsv([null, 5], clients, null, AHORA).split('\n').length, 3, 'una fila rara no tira el CSV');
+});
+
+// ---------------------------------------------------------------------------
+// ronda 1 de arreglo
+// ---------------------------------------------------------------------------
+test('el CSV no repite el monto de una operacion: la columna suma lo que dice el calculo', () => {
+  const lista = [imp({ id: 'a', clientId: 'cl_boss' }), imp({ id: 'b', clientId: 'cl_boss' }), imp({ id: 'c', clientId: 'cl_hugo' }),
+    imp({ id: 'd', operacion: 'AEREO' }), imp({ id: 'e', operacion: 'sin fondo' })];
+  const f = fondos(fondo(), fondo({ operacion: 'AEREO', totalBs: 4000, aduanaBs: 3000, otrosBs: 1000 }));
+  const filas = win._despCsv(lista, clients, f, AHORA).split('\n').map(l => l.split(','));
+  const COL = filas[0].findIndex(c => /^Fondos calculados Bs/.test(c));
+  const monto = filas.slice(1).map(r => r[COL]);
+  assert.deepEqual(monto, ['12500', '', '', '4000', ''], 'solo en la primera fila de cada operacion');
+  assert.equal(monto.reduce((s_, x) => s_ + (+x || 0), 0), 12500 + 4000, 'sumar la columna da el total real, sin que nadie tenga que acordarse');
+  // el nivel acompana a cada fila de la operacion (no es un monto)
+  const NIV = filas[0].indexOf('Nivel del cálculo');
+  assert.deepEqual(filas.slice(1).map(r => r[NIV]), ['FIRME', 'FIRME', 'FIRME', 'FIRME', '']);
+});
+
+test('lo escrito a mano que se ignora por haber fondos se dice donde se muestra el numero', () => {
+  const i = imp({ tributos: '1.000' });
+  assert.equal(win._despTributos(i, fondos(), AHORA).manualIgnorado, 1000);
+  assert.equal(win._despTributos(i, sinFondos(), AHORA).manualIgnorado, 0);
+  assert.equal(win._despTributos(imp({ tributos: '' }), fondos(), AHORA).manualIgnorado, 0);
+  // la tarjeta del despacho
+  const datos = { imports: [i], clients };
+  const fila = win._despPantalla(datos, fondos(), AHORA, {}).lista[0];
+  assert.ok(/calculado/.test(fila.tributosTexto) && /1\.000/.test(fila.tributosTexto) && /no se usa/.test(fila.tributosTexto), fila.tributosTexto);
+  const sinCalc = win._despPantalla(datos, sinFondos(), AHORA, {}).lista[0];
+  assert.ok(!/no se usa/.test(sinCalc.tributosTexto) && /1\.000/.test(sinCalc.tributosTexto), sinCalc.tributosTexto);
+  // el KPI de la marca
+  const r = win._despPantalla(datos, fondos(), AHORA, {}).resumen.Boss;
+  assert.equal(r.trib.ignorado, 1000);
+  assert.ok(/no cuenta Bs 1\.000 escritos a mano/.test(r.nota), r.nota);
+  // la ficha
+  assert.ok(/Tributos escritos a mano: Bs 1\.000.*no se usan/.test(todo(pintar(ficha(i, null, fondos())))));
+  // el campo del formulario
+  const campo = todo(montar('CampoTributos', { form: i, setForm: () => {}, fondos: fondos(), ahora: AHORA }));
+  assert.ok(/1\.000/.test(campo) && /no se usa/.test(campo), campo);
+});
+
+test('el total se muestra tal como se publico; aduana y otros son detalle solo cuando vienen', () => {
+  const ver = (o) => todo(pintar(ficha(imp(), null, fondos(fondo(o)))));
+  const ambosNulos = ver({ aduanaBs: null, otrosBs: null, totalBs: 12500 });
+  assert.ok(ambosNulos.includes('12.500'), ambosNulos);
+  assert.ok(/Desglose no disponible/.test(ambosNulos), ambosNulos);
+  assert.ok(!/Aduana Bs|Otros Bs|Bs 0\b/.test(ambosNulos), 'nada de ceros ni partes inventadas: ' + ambosNulos);
+  const unoNulo = ver({ aduanaBs: 9000, otrosBs: null, totalBs: 12500 });
+  assert.ok(unoNulo.includes('Aduana Bs 9.000') && !/Otros Bs/.test(unoNulo) && /Falta una de las dos partes/.test(unoNulo), unoNulo);
+  assert.ok(unoNulo.includes('Bs 12.500'), 'el total NO sale de sumar las partes');
+  const noSuman = ver({ aduanaBs: 1000, otrosBs: 500, totalBs: 12500 });
+  assert.ok(noSuman.includes('Bs 12.500') && !noSuman.includes('Bs 1.500') && /no suman el total publicado/.test(noSuman), noSuman);
+  const suman = ver({});
+  assert.ok(!/no suman|Desglose no disponible|Falta una/.test(suman), suman);
+  // el KPI y el CSV tampoco suman las partes
+  const k = win._despTributosMarcas([imp()], clients, fondos(fondo({ aduanaBs: 1000, otrosBs: 500, totalBs: 12500 })), AHORA);
+  assert.equal(k.Boss.bs, 12500);
+});
+
+test('guardar un hilo sin vincular escribe SOLO la cita, sin que un choque de codigos lo oculte', () => {
+  // el despacho NO tiene embarque ni operacion: si el guardado le pasara el importId, la compuerta
+  // le escribiria el embarque y los campos. Aca nada choca: lo unico que lo impide es no pasarlo.
+  const data = Object.assign(datosSV(), { imports: [imp({ embarque: '', operacion: '', etaArica: '' })] });
+  const h = sinVinc({ ref: 'CMI900', operacion: 'MARITIMO', campos: { etaArica: '2026-12-22', bultos: '12' },
+    vinculo: null, hechos: [{ msgId: 'm9', fecha: '2026-12-02', texto: 'llego el BL' }] });
+  const items = win._despItems({ hilos: [h] }, data, HOY);
+  assert.equal(items[0].importId, null);
+  let updater = null;
+  const arbol = montar('DespachosSinVincular', { data, setData: (u) => { updater = u; }, hoy: HOY }, [true, items, '', false, null]);
+  nodos(arbol).find(n => n.type === 'button' && /Guardar solo la cita/.test(n.kids.join(''))).props.onClick();
+  const nuevo = updater(data);
+  assert.deepEqual(nuevo.imports, data.imports, 'ni un campo, ni el embarque, ni la operacion del despacho');
+  assert.equal(nuevo.imports[0].embarque, '');
+  assert.deepEqual(nuevo.despachoHechos.map(x => [x.embarque, x.texto]), [['CMI900', 'llego el BL']]);
+});
+
+test('el resumen por marca suma los tributos a mano con el parser del modulo y toma el calculado si existe', () => {
+  const imports = [imp({ id: 'a', operacion: 'x', tributos: '14.341' }), imp({ id: 'b', operacion: 'x', tributos: '0,5' })];
+  const r = win._despPantalla({ imports, clients }, sinFondos(), AHORA, {}).resumen;
+  assert.equal(r.Boss.tributos, 14341.5, '"14.341" son catorce mil, no catorce (Number() lo leeria mal)');
+  const c = win._despPantalla({ imports: [imp({ id: 'a', tributos: '14.341' })], clients }, fondos(), AHORA, {}).resumen;
+  assert.equal(c.Boss.tributos, 12500);
+  // los otros numeros del resumen tambien salen del parser del modulo
+  const q = win._despPantalla({ imports: [imp({ items: '4.640', amount: '14.341', status: 'RECIBIDO' }), imp({ id: 'z', items: '10', amount: '1', status: 'PENDIENTE' })], clients }, sinFondos(), AHORA, {}).resumen.Boss;
+  assert.deepEqual([q.items, q.total, q.received, q.pending], [4650, 14342, 1, 1]);
+});
+
+test('_despPantalla arma lo que ImportsScreen le pasa a cada parte, con los fondos puestos en cada una', () => {
+  const f = fondos();
+  const imports = [imp({ id: 'a', clientId: 'cl_boss', dateDispatch: '2026-11-01', tributos: '7' }), imp({ id: 'b', clientId: 'cl_hugo', dateDispatch: '2026-11-20', status: 'RECIBIDO' })];
+  const data = { imports, clients, despachoHechos: [hecho('1', 'una cita', '2026-12-01')] };
+  const P = win._despPantalla(data, f, AHORA, {});
+  // la tarjeta: lo mas nuevo arriba, con el calculado
+  assert.deepEqual(P.lista.map(r => r.imp.id), ['b', 'a']);
+  assert.ok(P.lista.every(r => r.tributos.origen === 'calculado' && r.tributos.bs === 12500));
+  assert.ok(P.lista.every(r => r.tributosTexto.includes('12.500') && /calculado/.test(r.tributosTexto)));
+  // el resumen
+  assert.equal(P.resumen.Boss.tributos, 12500);
+  assert.equal(P.resumen.Hugo.tributos, 12500);
+  // el CSV
+  const filasCsv = P.csv.split('\n');
+  assert.equal(filasCsv.length, 3);
+  assert.ok(P.csv.includes('12500'));
+  // la ficha
+  const vm = P.ficha('a');
+  assert.equal(vm.ok, true);
+  assert.equal(vm.fondo.totalBs, 12500);
+  assert.equal(vm.bitacora.length, 1);
+  assert.equal(P.ficha('nada'), null);
+  // el campo del formulario
+  const c = P.campo({ operacion: 'MARITIMO' });
+  assert.equal(c.fondos, f);
+  assert.equal(c.ahora, AHORA);
+  assert.equal(win._despTributos(c.form, c.fondos, c.ahora).origen, 'calculado');
+  // y sin fondos, nada de eso toma un calculado
+  const S = win._despPantalla(data, sinFondos(), AHORA, {});
+  assert.ok(S.lista.every(r => r.tributos.origen !== 'calculado'));
+  assert.equal(S.ficha('a').fondo, null);
+  assert.ok(!S.csv.includes('12500'));
+  // filtros: por marca (sin mayusculas) y por estado
+  assert.deepEqual(win._despPantalla(data, f, AHORA, { marca: 'hug' }).lista.map(r => r.imp.id), ['b']);
+  assert.deepEqual(win._despPantalla(data, f, AHORA, { estado: 'RECIBIDO' }).lista.map(r => r.imp.id), ['b']);
+  assert.deepEqual(win._despPantalla(data, f, AHORA, { marca: 'zzz' }).lista, []);
+  // el CSV sale de lo filtrado y el resumen de todo
+  const F = win._despPantalla(data, f, AHORA, { marca: 'hug' });
+  assert.equal(F.csv.split('\n').length, 2);
+  assert.ok(F.resumen.Boss);
+});
+
+test('los botones de la tarjeta del despacho hacen lo que dicen (la ficha incluida)', () => {
+  const llamadas = [];
+  const i = imp({ id: 'imp_77' });
+  const arbol = montar('AccionesDespacho', { imp: i, onFicha: (id) => llamadas.push(['ficha', id]), onEditar: (x) => llamadas.push(['editar', x.id]), onBorrar: (x) => llamadas.push(['borrar', x.id]) });
+  const botones = nodos(arbol).filter(n => n.type === 'button');
+  assert.deepEqual(botones.map(b => b.kids.join('')), ['📄', '✏️', '🗑']);
+  botones.forEach(b => b.props.onClick());
+  assert.deepEqual(llamadas, [['ficha', 'imp_77'], ['editar', 'imp_77'], ['borrar', 'imp_77']]);
+});
+
+test('el codigo del embarque tiene UNA sola definicion', () => {
+  const marca = '(CMI|CTI|IMP|(VBR)';
+  assert.equal(HTML.split(marca).length - 1, 1, 'la expresion del codigo de embarque aparece una sola vez en el HTML');
+  const a = corte('window._despAplicar = function', '\n};\n');
+  assert.ok(!/var canon\s*=\s*function|function canon\s*\(/.test(a), '_despAplicar no define su propia canon');
+  assert.ok(/var canon = window\._despCanon;/.test(a), '_despAplicar usa la compartida');
+  assert.equal(HTML.split('window._despCanon = function').length - 1, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -515,8 +666,9 @@ test('el CSV lleva embarque, operacion y el calculo, y una coma escrita a mano n
 // ---------------------------------------------------------------------------
 const IMPORTS = corte('var ImportsScreen = function ImportsScreen(', '\n};\n');
 test('ImportsScreen esta conectada a las funciones de la ficha (lectura del fuente)', () => {
-  for (const s of ['window._despTributosMarcas(', 'window._despFichaForm(', 'window._despCsv(', 'window._despFondosTraer(', 'window._despFichaVista(',
-    'React.createElement(DespachoFicha', 'React.createElement(CampoTributos', 'React.createElement(DespachosSinVincular']) {
+  for (const s of ['window._despPantalla(data, iFondos,', 'window._despFichaForm(', 'window._despFondosTraer(', 'setIFondos(r)',
+    'P.ficha(iFicha)', 'P.campo(iForm)', 'P.csv', 'P.resumen', 'P.lista', 'onFicha:setIFicha',
+    'React.createElement(DespachoFicha', 'React.createElement(CampoTributos', 'React.createElement(AccionesDespacho', 'React.createElement(DespachosSinVincular']) {
     assert.ok(IMPORTS.includes(s), 'falta: ' + s);
   }
   assert.ok(!/byBrand\[brand\]\.tributos\s*\+=\s*_impNum\(imp\.tributos\)/.test(IMPORTS), 'el KPI ya no suma a mano a ciegas');

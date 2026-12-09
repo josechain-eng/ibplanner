@@ -128,16 +128,15 @@ test('el aviso de aduana va por delante en Home', () => {
 });
 
 test('el resumen Por Marca ya no suma con Number()', () => {
-  const i = html.indexOf('var byBrand = {};');
-  const cuerpo = html.slice(i, i + 900);
+  // 9-dic-2026 (ficha): el resumen sale de window._despPantalla; los tributos por conducta se prueban en
+  // tests/desp_ficha.test.mjs ("14.341" son catorce mil). Aca: montos y prendas siguen con el parser del modulo.
+  const i = html.indexOf('window._despPantalla = function');
+  const cuerpo = html.slice(i, html.indexOf('\n};\n', i));
   assert.ok(cuerpo.includes('_impNum(imp.amount)'), 'el monto sigue con Number()');
   assert.ok(cuerpo.includes('_impNum(imp.items)'), 'las prendas siguen con Number()');
-  // 9-dic-2026 (ficha): los tributos de cada marca salen de _despTributosMarcas -> _despTributos,
-  // que parsea lo escrito a mano con _impNum (y toma el calculado si hay fondos).
-  assert.ok(cuerpo.includes('window._despTributosMarcas('), 'no suma tributos por marca');
+  assert.ok(!/Number\(imp\.(amount|items|tributos)\|\|0\)/.test(cuerpo), 'quedo un Number(imp...) sin cambiar');
   const t = html.indexOf('window._despTributos = function');
   assert.ok(html.slice(t, html.indexOf('\n};\n', t)).includes('_impNum('), 'los tributos a mano no pasan por _impNum');
-  assert.ok(!/Number\(imp\.(amount|items)\|\|0\)/.test(cuerpo), 'quedo un Number(imp...) sin cambiar');
 });
 
 test('la tarjeta muestra el limite, los bultos y los tributos', () => {
@@ -145,7 +144,9 @@ test('la tarjeta muestra el limite, los bultos y los tributos', () => {
   const cuerpo = html.slice(i - 900, i + 900);
   assert.ok(cuerpo.includes('Límite en aduana'), 'la tarjeta no muestra el limite');
   assert.ok(cuerpo.includes('bultos'), 'la tarjeta no muestra los bultos');
-  assert.ok(cuerpo.includes('Tributos Bs'), 'la tarjeta no muestra los tributos');
+  assert.ok(cuerpo.includes('row.tributosTexto'), 'la tarjeta no muestra los tributos');
+  const k = html.indexOf('window._despPantalla = function');
+  assert.ok(html.slice(k, html.indexOf('\n};\n', k)).includes('Tributos Bs'), 'el texto de tributos no dice Tributos Bs');
   assert.ok(cuerpo.includes('_impNum(imp.items)'), 'la tarjeta sigue con Number() en prendas');
 });
 
