@@ -16,7 +16,11 @@ const win = {};
 new Function('window', HTML.slice(i, j + 4))(win);
 const vig = win._campVigencia;
 
-const HOY = Date.parse('2026-11-15T12:00:00Z');
+// El mediodia del 15-nov-2026 en hora LOCAL, no en UTC. `_campVigencia` arma sus dias con el
+// reloj local (new Date(y, m, d)), asi que un HOY en UTC desalineaba el ultimo dia en cualquier
+// zona al este de UTC: en Asia/Kolkata el 15-nov salia FINALIZADA. La prueba no puede mezclar
+// las dos escalas (9-dic-2026).
+const HOY = new Date(2026, 10, 15, 12, 0, 0).getTime();
 
 test('ya termino', () => {
   assert.equal(vig({ dateStart: '2026-10-03', dateEnd: '2026-10-31', status: 'ACTIVA' }, HOY), 'FINALIZADA');
