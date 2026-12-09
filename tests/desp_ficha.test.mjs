@@ -334,7 +334,10 @@ test('sin correos nuevos, dice desde cuando no hay novedades', () => {
   assert.equal(N(['2026-12-08']).texto, 'Sin correos nuevos desde el 2026-12-08 (hace 1 día)');
   assert.equal(N(['2026-12-09']).texto, 'Último correo: hoy');
   assert.equal(N(['2026-11-01', '2026-12-03', '2026-11-20']).texto, 'Sin correos nuevos desde el 2026-12-03 (hace 6 días)', 'cuenta la cita mas reciente');
-  assert.equal(win._despNovedades([], HOY).texto, 'Todavía no hay correos de este embarque.');
+  // 9-dic-2026 (A6): sin citas NO se puede afirmar que no haya llegado ningun correo; con el
+  // puente caido esa frase era falsa. Ahora se nombran las dos explicaciones posibles.
+  assert.equal(win._despNovedades([], HOY).texto,
+    'Sin citas de este embarque: o no llegó ningún correo, o el puente todavía no lo leyó.');
   assert.ok(!/desde/.test(win._despNovedades([], HOY).texto), 'sin correos no se inventa un desde cuando');
   assert.equal(win._despNovedades([{ texto: 'x', fecha: 'ayer' }], HOY).ultima, null);
   // ese texto sale en la ficha, y la ficha sin embarque lo dice en vez de callar

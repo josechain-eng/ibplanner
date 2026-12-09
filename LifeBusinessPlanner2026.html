@@ -3437,6 +3437,28 @@ window._despComparten = function(data, imp, por){
   });
   return out;
 };
+// Cuando el puente leyo el correo por ultima vez. `res` es lo que devolvio /despacho-updates:
+// ya traia `ts` (la marca del puente) y `note`, y la app no usaba ninguno de los dos, asi que
+// "el puente lleva un mes sin correr" se veia IDENTICO a "esta semana no hubo novedades"
+// (9-dic-2026). Devuelve null solo si no hay respuesta que leer; si la hay, SIEMPRE dice algo.
+// `rojo` a partir de 2 dias; `alerta` es "esto hay que mostrarlo aunque no haya ningun hilo".
+// El dia sale de la hora LOCAL (Bolivia es UTC-4: toISOString() lo corre un dia).
+window._despPuente = function(res, ahoraMs){
+  if (!res || typeof res !== 'object' || Array.isArray(res)) return null;
+  var MES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+  var ahora = (typeof ahoraMs === 'number' && isFinite(ahoraMs)) ? ahoraMs : Date.now();
+  var note = (typeof res.note === 'string' && res.note.trim()) ? res.note.trim() : '';
+  var ts = (typeof res.ts === 'string') ? res.ts.trim() : '';
+  var ms = null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ts) && window._despFecha(ts) !== null) ms = window._despFecha(ts) + 12 * 3600000;
+  else if (/^\d{4}-\d{2}-\d{2}T/.test(ts) && isFinite(Date.parse(ts))) ms = Date.parse(ts);
+  if (ms === null) return {texto:'El puente no dijo cuándo leyó el correo por última vez.', rojo:true, dias:null, note:note, alerta:true};
+  var dia = _impHoy(ms);
+  var dias = Math.round((window._despHoyMs(_impHoy(ahora)) - window._despFecha(dia)) / 86400000);
+  var corto = (+dia.slice(8,10)) + '-' + MES[(+dia.slice(5,7)) - 1];
+  var cuando = dias === 0 ? 'hoy' : dias < 0 ? ('el ' + corto) : ('el ' + corto + ' (hace ' + dias + ' día' + (dias === 1 ? '' : 's') + ')');
+  return {texto:'El puente leyó el correo por última vez ' + cuando + '.', rojo:dias > 2, dias:dias, note:note, alerta:dias > 2 || !!note};
+};
 // Desde cuando no hay novedades: la cita mas reciente contra HOY (dias de calendario, sin husos).
 window._despNovedades = function(bit, hoy){
   var DIA = 86400000;
@@ -3447,7 +3469,8 @@ window._despNovedades = function(bit, hoy){
     if (t !== null && t > mejorMs) { mejorMs = t; mejor = x.fecha; }
   });
   if (mejor === null) {
-    return {ultima:null, dias:null, texto:lista.length ? 'Hay citas de este embarque, pero ninguna con fecha legible.' : 'Todavía no hay correos de este embarque.'};
+    // Sin citas no se puede afirmar que no haya correos: con el puente caido la frase era falsa.
+    return {ultima:null, dias:null, texto:lista.length ? 'Hay citas de este embarque, pero ninguna con fecha legible.' : 'Sin citas de este embarque: o no llegó ningún correo, o el puente todavía no lo leyó.'};
   }
   var dias = Math.round((window._despHoyMs(hoy) - mejorMs) / DIA);
   var texto = dias === 0 ? 'Último correo: hoy'
@@ -22009,6 +22032,9 @@ var DespachosCorreo = function DespachosCorreo(props) {
   var _b = useState(null), items = _b[0], setItems = _b[1];
   var _c = useState(''), err = _c[0], setErr = _c[1];
   var _d = useState(null), hecho = _d[0], setHecho = _d[1];
+  // La ultima respuesta del servidor, para su `ts` (cuando leyo el puente) y su `note`. Va
+  // ultimo a proposito: los indices de los useState de arriba no se mueven.
+  var _e = useState(null), puente = _e[0], setPuente = _e[1];
   var hoy = props.hoy || _impHoy();
   // `auto`: la relectura por antiguedad. Es silenciosa: no parpadea la tarjeta y, si falla,
   // se queda con la lectura que ya habia.
@@ -22021,6 +22047,7 @@ var DespachosCorreo = function DespachosCorreo(props) {
       .then(function(res){
         if (!auto) setFase('');
         if (!res || res.error) { if (auto) return; setItems(null); setErr((res && res.error) || 'No pude leer los correos de despachos.'); return; }
+        setPuente(res);
         setItems(function(prev){ return window._despMezclar(prev, window._despItems(res, data, hoy)); });
         var ahora = props.ahora || Date.now();
         var l = localStorage.getItem('lbp_desp_leido');
@@ -22080,11 +22107,19 @@ var DespachosCorreo = function DespachosCorreo(props) {
   }
   if (fase==='cargando') return null;
   if (err) return caja([React.createElement('div',{key:'e',style:{fontSize:11,color:'var(--text-dim)'}},err), releer('r')]);
-  if (!items || !items.length) return null;
+  // El latido del puente. Si hay algo que avisar (lectura vieja o nota del servidor), la tarjeta
+  // se dibuja AUNQUE no haya ni un hilo: antes "el puente lleva un mes sin correr" se veia
+  // igual que "esta semana no hubo novedades" (9-dic-2026).
+  var pv = window._despPuente(puente, props.ahora || Date.now());
+  var filaPuente = pv ? React.createElement('div',{key:'pt',
+    style:{fontSize:10,fontWeight:pv.rojo?800:400,color:pv.rojo?'#ef4444':'var(--text-dim)',marginBottom:6}},
+    pv.texto + (pv.note ? ' ' + pv.note : '')) : null;
+  var soloPuente = function(){ return (pv && pv.alerta) ? caja([filaPuente, releer('r')]) : null; };
+  if (!items || !items.length) return soloPuente();
   if (!calc) return caja(React.createElement('div',{style:{fontSize:11,color:'var(--text-dim)'}},'No pude interpretar la respuesta de los correos de despachos.'));
   var pend = calc.pend, vistas = calc.vistas, desc = calc.desc;
   // lo que ya esta aplicado no es "nuevo": si todo esta ya y no hay nada descartado hoy, la tarjeta no aparece
-  if (vistas.every(function(v){ return v.ya; }) && !desc.length) return null;
+  if (vistas.every(function(v){ return v.ya; }) && !desc.length) return soloPuente();
   var marcadas = pend.filter(function(x){return x.incluir;}).length;
   var chip = function(txt, color){
     return React.createElement('span',{style:{fontSize:9,padding:'2px 7px',borderRadius:8,background:color+'22',color:color,fontWeight:700,whiteSpace:'nowrap'}},txt);
@@ -22093,6 +22128,7 @@ var DespachosCorreo = function DespachosCorreo(props) {
   var clientes = Array.isArray(data.clients) ? data.clients : [];
   var cadena = function(x){ return typeof x === 'string' ? x : ''; };
   return caja([
+    filaPuente,
     pend.map(function(it,i){
       var v = vistas[i];
       var cli = v.imp ? clientes.filter(function(c){return c && c.id===v.imp.clientId;})[0] : null;

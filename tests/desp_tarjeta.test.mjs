@@ -21,8 +21,8 @@ const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const win = {};
 for (const n of ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
-  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
-  new Function('window', '_impAutoriz', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz);
+  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch', '_despPuente', '_despNovedades']) {
+  new Function('window', '_impAutoriz', '_impHoy', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy);
 }
 const BLOQUE = corte('var DespachosCorreo = function DespachosCorreo(props) {', '\n};\n');
 
@@ -1157,4 +1157,95 @@ test('A2 no inventa la consecuencia cuando el aviso no se apaga', () => {
   // (c) sin despacho vinculado no hay consecuencia de ningun tipo
   const vs = win._despVista(win._despItems(res(hilo({ vinculo: null, campos: {}, hechos: [{ msgId: 'm1', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }] })), d, HOY)[0], d, HOY);
   assert.equal(vs.consecuencia, '');
+});
+
+// ---------- A6: con el puente muerto la tarjeta DESAPARECIA en silencio ----------
+// /despacho-updates ya devolvia `ts` (cuando leyo el puente por ultima vez) y `note`, y la app
+// no usaba ninguno de los dos; `DespachosCorreo` terminaba en `if (!items || !items.length)
+// return null`. O sea: «el puente lleva un mes sin correr» se veia IDENTICO a «esta semana no
+// hubo novedades».
+const AHORA6 = new Date(2026, 11, 9, 12, 0, 0).getTime();   // 9-dic-2026, hora local
+const DIA6 = 86400000;
+
+test('A6: _despPuente dice cuando leyo el puente, y lo pone en rojo si pasa de 2 dias', () => {
+  const p = (ts, note) => win._despPuente({ ts, note, hilos: [] }, AHORA6);
+  const hace7 = p(new Date(AHORA6 - 7 * DIA6).toISOString());
+  assert.match(hace7.texto, /puente/i);
+  assert.ok(hace7.texto.includes('2-dic'), 'falta el dia en formato corto: ' + hace7.texto);
+  assert.ok(hace7.texto.includes('hace 7 d'), 'falta cuantos dias hace: ' + hace7.texto);
+  assert.equal(hace7.dias, 7);
+  assert.equal(hace7.rojo, true);
+  // el umbral: 2 dias todavia no es rojo, 3 si
+  assert.equal(p(new Date(AHORA6 - 2 * DIA6).toISOString()).rojo, false);
+  assert.equal(p(new Date(AHORA6 - 3 * DIA6).toISOString()).rojo, true);
+  assert.equal(p(new Date(AHORA6).toISOString()).dias, 0);
+  assert.match(p(new Date(AHORA6).toISOString()).texto, /hoy/i);
+  // acepta tambien solo la fecha
+  assert.equal(p('2026-12-02').dias, 7);
+  // sin ts legible no se calla: lo dice, y en rojo
+  for (const malo of [undefined, '', 'x', null, 123]) {
+    const m = p(malo);
+    assert.equal(m.rojo, true, JSON.stringify(malo));
+    assert.match(m.texto, /puente/i);
+  }
+  // la nota del servidor viaja
+  assert.equal(p('2026-12-02', 'Sin hilos de despachos publicados.').note, 'Sin hilos de despachos publicados.');
+  // sin respuesta no hay nada que decir
+  assert.equal(win._despPuente(null, AHORA6), null);
+  assert.equal(win._despPuente('x', AHORA6), null);
+});
+
+test('A6: la fecha del puente sale de la hora LOCAL, no de toISOString()', () => {
+  // 01:00 UTC del 10 es la noche del 9 en Bolivia (UTC-4): tomar el AAAA-MM-DD de
+  // toISOString() corre el dia. El dia esperado se calcula con el reloj local, asi que la
+  // prueba vale en cualquier zona.
+  const ms = Date.parse('2026-12-10T01:00:00Z');
+  const p = win._despPuente({ ts: '2026-12-10T01:00:00Z' }, ms + 5 * DIA6);
+  const d = new Date(ms);
+  assert.ok(p.texto.includes(d.getDate() + '-dic'), p.texto + ' (dia local: ' + d.getDate() + ')');
+  assert.equal(p.dias, 5);
+});
+
+test('A6: sin hilos y con el puente viejo la tarjeta SE DIBUJA y lo dice', () => {
+  const d = datos();
+  const viejo = { ts: new Date(AHORA6 - 30 * DIA6).toISOString(), hilos: [] };
+  const arbol = render(d, ['', [], '', null, viejo], { ahora: AHORA6 });
+  assert.notEqual(arbol, null, 'sin hilos la tarjeta sigue devolviendo null: el puente muerto no se ve');
+  const t = textos(arbol).join('\n');
+  assert.match(t, /puente/i);
+  assert.ok(t.includes('hace 30 d'), t);
+  // y la fila del puente sale en rojo
+  assert.ok(nodos(arbol).some((n) => /puente/i.test(String((n.kids || []).filter((k) => typeof k === 'string').join(''))) && n.props.style && n.props.style.color === '#ef4444'),
+    'la fila del puente no esta en rojo');
+  // tambien cuando todo lo que llego ya esta aplicado
+  const dYa = datos({ imports: [impBase({ etaArica: '2026-12-20', embarque: 'CMI187', embarqueAuto: true })] });
+  assert.notEqual(render(dYa, ['', win._despItems(res(hilo({ hechos: [] })), dYa, HOY), '', null, viejo], { ahora: AHORA6 }), null);
+});
+
+test('A6: con el puente fresco y sin novedades la tarjeta sigue callada, y con hilos lo dice igual', () => {
+  const d = datos();
+  const fresco = { ts: new Date(AHORA6 - 3600000).toISOString(), hilos: [] };
+  assert.equal(render(d, ['', [], '', null, fresco], { ahora: AHORA6 }), null, 'sin nada que avisar no se ocupa el Home');
+  // con propuestas, la fila del puente acompana
+  const t = textos(render(d, ['', win._despItems(res(hilo()), d, HOY), '', null, fresco], { ahora: AHORA6 })).join('\n');
+  assert.match(t, /puente/i);
+  assert.ok(!/hace 30/.test(t));
+});
+
+test('A6: la lectura guarda ts y note del servidor en el estado', async () => {
+  const d = datos();
+  const m = montar(d, ['cargando'], { respuesta: { hilos: [], ts: '2026-12-02T10:00:00Z', note: 'Sin hilos de despachos publicados.' } });
+  m.efectos[0]();
+  await espera();
+  const puesto = m.sets.filter((x) => x[0] === 4);
+  assert.equal(puesto.length, 1, 'no se guarda la respuesta del puente: ' + JSON.stringify(m.sets));
+  assert.equal(puesto[0][1].ts, '2026-12-02T10:00:00Z');
+  assert.equal(puesto[0][1].note, 'Sin hilos de despachos publicados.');
+});
+
+test('A6: "todavia no hay correos de este embarque" no afirma lo que no sabe', () => {
+  // con el puente caido la frase era falsa: no es que no haya correos, es que nadie los leyo.
+  const nov = win._despNovedades([], HOY);
+  assert.ok(!/^Todav[ií]a no hay correos de este embarque\.$/.test(nov.texto), nov.texto);
+  assert.match(nov.texto, /puente|le[yí]/i, 'la frase no nombra la otra explicacion: ' + nov.texto);
 });
