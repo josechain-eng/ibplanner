@@ -21,7 +21,7 @@ const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const win = {};
 for (const n of ['_despFecha', '_despHoyMs', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
-  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
+  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
   new Function('window', '_impAutoriz', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz);
 }
 const BLOQUE = corte('var DespachosCorreo = function DespachosCorreo(props) {', '\n};\n');
@@ -988,7 +988,7 @@ test('el id incluye el importId: otro despacho, o con/sin vinculo, es OTRA propu
   assert.notEqual(idDe(hilo({ vinculo: { porque: 'solo texto' } })), base, 'vinculo sin importId');
   assert.notEqual(idDe(hilo({ vinculo: null })), idDe(con('imp_2')));
   assert.equal(idDe(hilo({ vinculo: { importId: 'imp_1', porque: 'otro motivo' } })), base, 'el porque es texto del modelo, no contenido');
-  assert.notEqual(idDe(hilo({ vinculo: { importId: '' } })), idDe(hilo({ vinculo: null })), 'texto vacio no es "sin vinculo"');
+  assert.equal(idDe(hilo({ vinculo: { importId: '' } })), idDe(hilo({ vinculo: null })), 'importId vacio = sin vinculo, igual que para el escritor');
   assert.notEqual(idDe(hilo({ vinculo: { importId: ['imp_1'] } })), base, 'un importId que no es texto no se confunde con el valido');
 });
 
@@ -1038,6 +1038,35 @@ test('campos que el gate RECHAZA no cuentan como campos: la propuesta es de cita
   assert.equal(win._tpFiltrar(nueva, d.despDecididos).length, 1, 'la cita nueva vuelve a preguntar');
 });
 
+test('sin importId no se escribe ningun campo: solo las citas; entonces las citas entran al id', () => {
+  const c1 = [{ msgId: 'm1', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }];
+  const c2 = [{ msgId: 'm2', fecha: '2026-12-02', texto: 'Se enviaron 12 bultos' }];
+  const sinVinculo = (hechos, campos) => hilo({ vinculo: null, campos: campos || { bultos: '4' }, hechos });
+  assert.notEqual(idDe(sinVinculo(c1)), idDe(sinVinculo(c2)), 'sin vinculo, otra cita es otra propuesta aunque el campo sea valido');
+  assert.equal(idDe(sinVinculo(c1)), idDe(sinVinculo(c1)));
+  assert.equal(idDe(sinVinculo(c1)), idDe(sinVinculo(c1, { bultos: '9' })), 'sin vinculo el campo no se escribe: no cuenta');
+  assert.equal(idDe(hilo({ hechos: c1 })), idDe(hilo({ hechos: c2 })), 'con vinculo, el control sigue igual');
+  assert.equal(idDe(hilo({ vinculo: { porque: 'x' }, hechos: c1 })), idDe(sinVinculo(c1, { bultos: '4' })), 'vinculo sin importId = sin vinculo');
+  // por _despItems y el descarte, de punta a punta
+  const d0 = datos();
+  const d = datos({ despDecididos: [dec(win._despItems(res(sinVinculo(c1)), d0, HOY)[0].id, 'no')] });
+  assert.equal(win._tpFiltrar(win._despItems(res(sinVinculo(c2)), d, HOY), d.despDecididos).length, 1, 'la cita nueva sin vinculo vuelve a preguntar');
+  // y lo que el escritor escribe coincide con lo que el id cubre
+  const it = win._despItems(res(sinVinculo(c1)), d0, HOY)[0];
+  assert.deepEqual(win._despAccion(it).campos, {}, 'el escritor no escribe campos sin importId');
+});
+
+test('el id no deja pasar contenido de un campo al vecino (importId, operacion, citas pueden llevar separadores)', () => {
+  const x = (importId, operacion) => idDe(hilo({ vinculo: { importId }, operacion }));
+  assert.notEqual(x('a\u0001', 'b'), x('a', '\u0001b'));
+  assert.notEqual(x('a', 'b'), x('ab', ''));
+  assert.notEqual(x('a"', 'b'), x('a', '"b'));
+  assert.notEqual(x('a\n', 'b'), x('a', '\nb'));
+  const s = (hechos, operacion) => idDe(hilo({ campos: {}, vinculo: null, hechos, operacion }));
+  assert.notEqual(s([{ msgId: 'a', texto: 'x' }], 'y'), s([{ msgId: 'a', texto: 'x\u0001y' }], ''));
+  assert.notEqual(s([{ msgId: 'a', texto: 'x' }, { msgId: 'b', texto: 'y' }], ''), s([{ msgId: 'a', texto: 'x\ndh_' }], ''));
+});
+
 const respFallo = (viejo) => (u) => urlRefresh(u)
   ? Object.assign(res(hilo()), { calculadoEl: iso(AHORA), fallos: 1, tandas: 2 })
   : respuestaCon(iso(viejo));
@@ -1062,4 +1091,15 @@ test('una lectura limpia con marca del servidor sigue sin tocar la hora local', 
   m.efectos[0](); await espera();
   assert.equal(m.fetches.length, 2);
   assert.deepEqual(almacen, {});
+});
+
+test('_despAccion y _despItemId salen de la MISMA _despEscribe', () => {
+  const it = win._despItems(res(hilo()), datos(), HOY)[0];
+  const a = win._despAccion(Object.assign({}, it, { forzar: true }));
+  assert.deepEqual(a, Object.assign(win._despEscribe(it), { forzarEmbarque: true }));
+  assert.equal(win._despAccion(it).forzarEmbarque, false);
+  assert.deepEqual(win._despEscribe({ ref: 'R', importId: null, operacion: '', campos: { bultos: '4' }, hechos: [] }),
+    { ref: 'R', importId: undefined, operacion: undefined, campos: {}, hechos: [] });
+  assert.deepEqual(win._despEscribe({ ref: 'R', importId: 'i', operacion: 'o', campos: { bultos: '4' }, hechos: [1] }),
+    { ref: 'R', importId: 'i', operacion: 'o', campos: { bultos: '4' }, hechos: [1] });
 });

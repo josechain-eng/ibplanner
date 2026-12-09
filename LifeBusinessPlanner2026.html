@@ -3114,25 +3114,30 @@ window._despAplicar = function(data, acciones, hoy){
 // El id de una propuesta es de CONTENIDO: lo que escribe (ref, campos, importId, operacion; las
 // citas solo si no hay campos). Lo descartado se queda quieto; si el correo trae un dato distinto
 // para el mismo embarque, o apunta a otro despacho, el id cambia y vuelve a preguntar.
+// UNA sola fuente de verdad de lo que una propuesta ESCRIBE. La usan _despAccion (para escribir) y
+// _despItemId (para el id del descarte): si cambia cuando se escribe un campo, el id lo sigue solo.
+// Sin importId no se escribe ningun campo: solo las citas.
+window._despEscribe = function(p){
+  return {ref:p.ref, importId:p.importId || undefined, operacion:p.operacion || undefined,
+    campos:p.importId ? p.campos : {}, hechos:p.hechos};
+};
 window._despItemId = function(h, hoy){
   var o = (h && typeof h === 'object') ? h : {};
-  var ref = typeof o.ref === 'string' ? o.ref : '';
-  // los campos que el gate ACEPTA (la misma regla que _despAplicar, sin el despacho: el id no puede
-  // moverse cuando cambia el estado del despacho). Si no queda ninguno, la propuesta es de citas.
-  var cs = window._despRevisar(o.campos, null, hoy).validos;
-  var ck = Object.keys(cs).sort().map(function(k){ return JSON.stringify([k, cs[k]]); });
-  // el despacho sobre el que se escribe es parte del contenido: otro importId (o ninguno) es otra propuesta
   var vin = (o.vinculo && typeof o.vinculo === 'object') ? o.vinculo : null;
-  var imp = JSON.stringify(vin && typeof vin.importId === 'string' ? vin.importId : null);
-  // El id cubre LO QUE LA PROPUESTA ESCRIBE. Con campos, lo escrito son los campos (las citas son
-  // respaldo, y el modelo puede citar otro tramo del mismo correo en cada analisis: no entran, para
-  // que el descarte se quede quieto). Sin campos, las citas SON el dato (cada una se graba en la
-  // bitacora) y entran. La operacion tambien se graba en el despacho; el asunto no, y queda fuera.
-  var op = JSON.stringify(typeof o.operacion === 'string' ? o.operacion : '');
+  // los campos que el gate ACEPTA (la misma regla que _despAplicar, sin el despacho: el id no puede
+  // moverse cuando cambia el estado del despacho)
+  var w = window._despEscribe({ref:typeof o.ref === 'string' ? o.ref : '',
+    importId:(vin && typeof vin.importId === 'string') ? vin.importId : null,
+    operacion:typeof o.operacion === 'string' ? o.operacion : '',
+    campos:window._despRevisar(o.campos, null, hoy).validos,
+    hechos:(Array.isArray(o.hechos) ? o.hechos : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); })});
+  var ck = Object.keys(w.campos).sort().map(function(k){ return JSON.stringify([k, w.campos[k]]); });
+  // El id cubre LO QUE SE ESCRIBE: el despacho (importId) y la operacion siempre; los campos si los
+  // hay (las citas son respaldo y el modelo puede citar otro tramo del mismo correo en cada
+  // analisis: no entran); sin campos, las citas SON el dato y entran. El asunto no se escribe.
   var hs = null;
-  if (!ck.length) hs = (Array.isArray(o.hechos) ? o.hechos : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); })
-    .map(function(x){ return window._despHechoId(ref, x.msgId !== undefined ? x.msgId : x.id, x.texto); }).sort();
-  return ref + '|' + window._despHash(JSON.stringify([ck, hs, imp, op]));
+  if (!ck.length) hs = w.hechos.map(function(x){ return window._despHechoId(w.ref, x.msgId !== undefined ? x.msgId : x.id, x.texto); }).sort();
+  return w.ref + '|' + window._despHash(JSON.stringify([ck, hs, w.importId || null, w.operacion || '']));
 };
 // Una lectura es VIEJA si se analizo hace mas de 3 horas. La hora buena es la del servidor
 // (`calculadoEl`, cuando analizo; la comparten todos los dispositivos) y la local es la del ultimo
@@ -3176,8 +3181,7 @@ window._despItems = function(res, data, hoy){
   return out;
 };
 window._despAccion = function(it){
-  return {ref:it.ref, importId:it.importId || undefined, operacion:it.operacion || undefined,
-    campos:it.importId ? it.campos : {}, hechos:it.hechos, forzarEmbarque:it.forzar === true};
+  return Object.assign(window._despEscribe(it), {forzarEmbarque:it.forzar === true});
 };
 // Lo que pasaria si se guardara este item solo, tal como esta tildado ahora.
 window._despVista = function(it, data, hoy){
