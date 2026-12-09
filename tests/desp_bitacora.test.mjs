@@ -164,10 +164,14 @@ test('tope global: 800 en total, aunque cada embarque este por debajo de 50', ()
     d = indexar(d, 'CMI' + (100 + e), hs);
   }
   assert.equal(d.despachoHechos.length, 800);
-  // se fueron las mas viejas del conjunto
-  const minGuardada = d.despachoHechos.map(h => h.fecha).sort()[0];
-  assert.ok(Object.keys(d._deletedIds).length === 200);
-  assert.ok(d.despachoHechos.every(h => h.fecha >= minGuardada));
+  // se fueron las mas VIEJAS: los embarques CMI100-CMI103 (fechas disjuntas, los 4 mas viejos) y solo ellos
+  const presentes = new Set(d.despachoHechos.map(h => h.embarque));
+  assert.deepEqual([...presentes].sort(), Array.from({ length: 16 }, (_, k) => 'CMI' + (104 + k)));
+  const lapidados = Object.keys(d._deletedIds);
+  assert.equal(lapidados.length, 200);
+  const esperados = new Set();
+  for (let e = 0; e < 4; e++) for (let i = 0; i < 50; i++) esperados.add(win._despHechoId('CMI' + (100 + e), 'e' + e + 'm' + i, 'c' + i));
+  assert.deepEqual(lapidados.sort(), [...esperados].sort());
 });
 
 test('lo recortado deja lapida; lo que se guarda no', () => {
@@ -366,8 +370,18 @@ test('el peso de la bitacora llena (800 entradas con citas de 200 caracteres) ca
   assert.equal(d.despachoHechos.length, 800);
   const bytes = Buffer.byteLength(JSON.stringify(d.despachoHechos));
   assert.ok(bytes < 400 * 1024, 'pesa ' + bytes);
-  // y las lapidas de lo recortado tambien son chicas
-  assert.ok(Buffer.byteLength(JSON.stringify(d._deletedIds)) < 100 * 1024);
+});
+
+test('el peso de las lapidas de lo recortado (1000 recortadas) es chico', () => {
+  let d = dispositivo();
+  for (let e = 0; e < 36; e++) {
+    const hs = []; for (let i = 0; i < 50; i++) hs.push(hecho('<mensaje-' + e + '-' + i + '@mail.ejemplo.com>', 'c' + i, dia(e * 3 + i % 3)));
+    d = indexar(d, 'CMI' + (100 + e), hs);
+  }
+  assert.equal(d.despachoHechos.length, 800);
+  assert.equal(Object.keys(d._deletedIds).length, 1000);   // 1800 aplicadas - 800
+  const bytes = Buffer.byteLength(JSON.stringify(d._deletedIds));
+  assert.ok(bytes > 30 * 1024 && bytes < 100 * 1024, 'pesan ' + bytes);
 });
 
 // ---------- huecos que encontro la mutacion ----------
@@ -405,4 +419,83 @@ test('un hecho nuevo recortado en el mismo paso no se lleva por delante lo aplic
   const cam = r.aplicadas.filter(x => x.campo === 'etaArica');
   assert.equal(cam.length, 1);
   assert.deepEqual(r.aplicadas.filter(x => x.hecho).map(x => x.hecho), ['nuevo']);
+});
+
+// ---------- ronda 1 de revision ----------
+test('el orden de los topes: primero por embarque, despues el global (900 + 50 = 100, no 86)', () => {
+  // X: 900 citas NUEVAS; Y: 50 citas mas VIEJAS. Con el global primero, las 800 mas nuevas
+  // son todas de X y Y se pierde entera; el orden correcto guarda 50 de X y las 50 de Y.
+  const X = [], Y = [];
+  for (let i = 0; i < 900; i++) X.push({ id: 'x' + i, embarque: 'X', fecha: dia(300 + i % 100), texto: 't' });
+  for (let i = 0; i < 50; i++) Y.push({ id: 'y' + i, embarque: 'Y', fecha: dia(i % 10), texto: 't' });
+  const r = win._despRecortar(X.concat(Y), {}, 1);
+  assert.equal(r.lista.length, 100);
+  assert.equal(r.lista.filter(h => h.embarque === 'Y').length, 50);
+  assert.equal(r.lista.filter(h => h.embarque === 'X').length, 50);
+  assert.equal(Object.keys(r.deletedIds).length, 850);
+});
+
+test('el recorte es MONOTONO: lo que sale de un subconjunto sale de cualquier conjunto mayor', () => {
+  // es el argumento de seguridad del diseno: una lapida nunca cae sobre algo que
+  // pertenece al top de la union de todos los dispositivos
+  let seed = 777;
+  const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff;
+  for (let ronda = 0; ronda < 150; ronda++) {
+    const mayor = [], nEmb = 1 + Math.floor(rnd() * 25), n = 100 + Math.floor(rnd() * 1500);
+    for (let i = 0; i < n; i++) mayor.push({ id: 'i' + i, embarque: 'E' + Math.floor(rnd() * nEmb), fecha: dia(Math.floor(rnd() * 25)), texto: 't' });
+    const p = rnd() * 0.9;
+    const sub = mayor.filter(() => rnd() > p);
+    const rSub = win._despRecortar(sub, {}, 1), rMay = win._despRecortar(mayor, {}, 1);
+    const sobreviveMayor = new Set(rMay.lista.map(h => h.id));
+    for (const h of rSub.recortados) assert.ok(!sobreviveMayor.has(h.id), 'ronda ' + ronda + ': ' + h.id + ' salio del subconjunto y sobrevive en el mayor');
+    // y entonces la lapida del subconjunto nunca cae sobre una entrada del top del mayor
+    for (const id of Object.keys(rSub.deletedIds)) assert.ok(!sobreviveMayor.has(id), 'ronda ' + ronda);
+  }
+});
+
+test('un embarque llamado __proto__ (sale del asunto de un correo) no se recorta ni se lapida', () => {
+  const lista = []; for (let i = 0; i < 5; i++) lista.push({ id: 'p' + i, embarque: '__proto__', fecha: dia(i), texto: 't' });
+  for (const nombre of ['constructor', 'toString', 'hasOwnProperty']) lista.push({ id: 'q' + nombre, embarque: nombre, fecha: dia(1), texto: 't' });
+  const r = win._despRecortar(lista, {}, 1);
+  assert.equal(r.lista.length, 8);
+  assert.deepEqual(r.deletedIds, {});
+  // por la compuerta completa
+  const d = indexar(dispositivo(), '__proto__', [hecho('m1', 'a'), hecho('m2', 'b')]);
+  assert.equal(d.despachoHechos.length, 2);
+  assert.deepEqual(d._deletedIds, {});
+});
+
+test('un ref que no es un codigo canonico: el reindexado no duplica y el tope de 50 tambien rige', () => {
+  const hs = []; for (let i = 0; i < 60; i++) hs.push(hecho('m' + i, 'c' + i, dia(i)));
+  for (const ref of ['cotizacion aerea 8 pallets', 'IMP-009', 'CMI 187 parcial']) {
+    const d1 = indexar(dispositivo(), ref, hs);
+    const d2 = indexar(d1, ref, hs);
+    const d3 = indexar(d2, ref, hs.slice().reverse());
+    assert.equal(d1.despachoHechos.length, 50, ref);
+    assert.deepEqual(ids(d3), ids(d1), ref);
+    assert.deepEqual(d3._deletedIds, d1._deletedIds, ref);
+  }
+});
+
+test('el mismo codigo escrito de otra forma (cmi 187, CMI-187) es el mismo embarque: una sola entrada', () => {
+  let d = indexar(dispositivo(), 'CMI187', [hecho('m1', 'x')]);
+  d = indexar(d, 'cmi 187', [hecho('m1', 'x')]);
+  d = indexar(d, 'CMI-187', [hecho('m1', 'x')]);
+  assert.equal(d.despachoHechos.length, 1);
+  assert.equal(d.despachoHechos[0].embarque, 'CMI187');
+});
+
+test('_despRecortar con una lista que no es lista (blob corrupto) no tira excepcion', () => {
+  for (const mala of ['abc', 5, {}, { length: 3 }, true, () => 1]) {
+    const r = win._despRecortar(mala, {}, 1);
+    assert.deepEqual(r.lista, [], String(mala));
+    assert.deepEqual(r.deletedIds, {});
+  }
+});
+
+test('_despAplicar con una bitacora que no es lista (blob corrupto) no tira excepcion', () => {
+  for (const mala of ['abc', 5, {}, true]) {
+    const r = win._despAplicar({ imports: [imp()], despachoHechos: mala }, [{ ref: 'CMI187', importId: 'imp_1', campos: {}, hechos: [hecho('m', 't')] }], HOY);
+    assert.equal(r.despachoHechos.length, 1);
+  }
 });
