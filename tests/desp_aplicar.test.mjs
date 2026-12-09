@@ -18,7 +18,7 @@ const HTML = fs.readFileSync(path.join(import.meta.dirname, '..', 'LifeBusinessP
 const FIN = '\n};\n';
 const win = {};
 const FALTAN = [];
-for (const nombre of ['window._despFecha = function', 'window._despHoyMs = function', 'window._despRevisar = function', 'window._despValidar = function', 'window._despAplicar = function']) {
+for (const nombre of ['window._despFecha = function', 'window._despHoyMs = function', 'window._despHash = function', 'window._despHechoId = function', 'window._despRecortar = function', 'window._despRevisar = function', 'window._despValidar = function', 'window._despAplicar = function']) {
   const k = HTML.indexOf(nombre);
   const e = k > 0 ? HTML.indexOf(FIN, k) : -1;
   if (k < 0 || e < k) { FALTAN.push(nombre); continue; }
@@ -369,14 +369,15 @@ test('una operacion que no es texto, vacia o enorme no se escribe', () => {
 });
 
 // ---------- hechos ----------
-test('el msgId pasa a ser el id y el ref pasa a ser el embarque', () => {
+test('el msgId queda en `msgId`, el id es de contenido y el ref pasa a ser el embarque', () => {
   const r = aplicar(BASE(), [acc({}, { hechos: [{ msgId: 'abc@x', fecha: '2026-12-01', texto: 'cita' }] })], HOY);
-  assert.deepEqual(r.despachoHechos, [{ id: 'abc@x', embarque: 'CMI187', fecha: '2026-12-01', texto: 'cita' }]);
+  // el id de la entrada es de CONTENIDO (embarque+msgId+texto), no el Message-ID: ese va en `msgId`
+  assert.deepEqual(r.despachoHechos, [{ id: win._despHechoId('CMI187', 'abc@x', 'cita'), embarque: 'CMI187', msgId: 'abc@x', fecha: '2026-12-01', texto: 'cita' }]);
 });
 
 test('tambien acepta el hecho ya con `id` (la forma de la tarjeta)', () => {
   const r = aplicar(BASE(), [acc({}, { hechos: [hecho({ id: 'k1' })] })], HOY);
-  assert.deepEqual(r.despachoHechos, [{ id: 'k1', embarque: 'CMI187', fecha: '2026-12-01', texto: 'ETA Arica 15/12' }]);
+  assert.deepEqual(r.despachoHechos, [{ id: win._despHechoId('CMI187', 'k1', 'ETA Arica 15/12'), embarque: 'CMI187', msgId: 'k1', fecha: '2026-12-01', texto: 'ETA Arica 15/12' }]);
 });
 
 test('el texto del hecho se guarda TAL CUAL: sin recortar, sin escapar, sin sanear', () => {
@@ -469,13 +470,13 @@ test('los hechos nuevos van arriba (lo mas nuevo primero) y lo que ya estaba se 
   const previo = { id: 'viejo', embarque: 'CMI100', fecha: '2026-10-01', texto: 'antiguo' };
   const data = { imports: [imp()], despachoHechos: [previo] };
   const r = aplicar(data, [acc({}, { hechos: [hecho({ id: 'a', fecha: '2026-11-01', texto: 'a' }), hecho({ id: 'b', fecha: '2026-12-05', texto: 'b' })] })], HOY);
-  assert.deepEqual(r.despachoHechos.map(h => h.id), ['b', 'a', 'viejo']);
-  assert.deepEqual(r.despachoHechos[2], previo);
+  assert.deepEqual(r.despachoHechos.map(h => h.texto), ['b', 'a', 'antiguo']);
+  assert.deepEqual(r.despachoHechos[2], previo);   // lo anterior sale intacto
 });
 
 test('un hecho invalido no tumba a los validos de la misma accion', () => {
   const r = aplicar(BASE(), [acc({}, { hechos: [hecho({ id: 'ok1' }), hecho({ id: 'mal', texto: '' }), hecho({ id: 'ok2', texto: 'otra' })] })], HOY);
-  assert.deepEqual(r.despachoHechos.map(h => h.id).sort(), ['ok1', 'ok2']);
+  assert.deepEqual(r.despachoHechos.map(h => h.msgId).sort(), ['ok1', 'ok2']);
 });
 
 test('una lista de hechos que no es lista se ignora sin romper', () => {
@@ -519,8 +520,8 @@ test('aplicadas lista cada cambio real con de/a, y no lista lo que ya estaba igu
 });
 
 test('entradas basura no rompen: data nulo, acciones nulo, items nulos, sin imports', () => {
-  assert.deepEqual(aplicar(null, null, HOY), { imports: [], despachoHechos: [], aplicadas: [], avisos: [] });
-  assert.deepEqual(aplicar(undefined, 'x', HOY), { imports: [], despachoHechos: [], aplicadas: [], avisos: [] });
+  assert.deepEqual(aplicar(null, null, HOY), { imports: [], despachoHechos: [], aplicadas: [], avisos: [], _deletedIds: {} });
+  assert.deepEqual(aplicar(undefined, 'x', HOY), { imports: [], despachoHechos: [], aplicadas: [], avisos: [], _deletedIds: {} });
   const r = aplicar({}, [null, undefined, 5, 'x', [], acc({ etaArica: '2026-12-15' })], HOY);
   assert.deepEqual(r.imports, []);
   assert.ok(r.avisos.length >= 1);
@@ -783,17 +784,21 @@ test('una bitacora previa con basura no rompe ni se pierde', () => {
   const previo = [null, 5, 'x', { id: 'viejo', embarque: 'CMI100', fecha: '2026-10-01', texto: 't' }];
   const r = aplicar({ imports: [imp()], despachoHechos: previo }, [acc({}, { hechos: [hecho()] })], HOY);
   assert.equal(r.despachoHechos.length, 5);
-  assert.deepEqual(r.despachoHechos.slice(1), previo);
+  // la basura no se pierde; el orden entre lo previo ya no es el de llegada (el recorte ordena las que tienen id)
+  for (const p of previo) assert.ok(r.despachoHechos.some(x => x === p || (p && typeof p === 'object' && x && x.id === p.id)), JSON.stringify(p));
 });
 
-test('el orden de la bitacora: fecha descendente, y a igual fecha el orden de llegada', () => {
+test('el orden de la bitacora: fecha descendente, y a igual fecha por id (determinista, no por llegada)', () => {
   const hs = [
     hecho({ id: 'h1', fecha: '2026-11-01', texto: 'a' }), hecho({ id: 'h2', fecha: '2026-12-05', texto: 'b' }),
     hecho({ id: 'h3', fecha: '2026-11-01', texto: 'c' }), hecho({ id: 'h4', fecha: '2026-12-08', texto: 'd' }),
     hecho({ id: 'h5', fecha: '2026-12-05', texto: 'e' })
   ];
   const r = aplicar(BASE(), [acc({}, { hechos: hs })], HOY);
-  assert.deepEqual(r.despachoHechos.map(h => h.id), ['h4', 'h2', 'h5', 'h1', 'h3']);
+  const id = (m, tx) => win._despHechoId('CMI187', m, tx);
+  const esperado = [['h4', 'd', '2026-12-08'], ['h2', 'b', '2026-12-05'], ['h5', 'e', '2026-12-05'], ['h1', 'a', '2026-11-01'], ['h3', 'c', '2026-11-01']]
+    .map(([m, tx, f]) => ({ m, f, i: id(m, tx) })).sort((p, q) => p.f === q.f ? (p.i < q.i ? -1 : 1) : (p.f < q.f ? 1 : -1)).map(x => x.m);
+  assert.deepEqual(r.despachoHechos.map(h => h.msgId), esperado);
 });
 
 test('un `hoy` ilegible (o ausente) cae al reloj de verdad: una fecha de dentro de 10 dias entra', () => {
@@ -819,7 +824,7 @@ test('campos basura sin despacho vinculado no dejan aviso', () => {
   }
 });
 
-test('el orden de la bitacora aguanta 300 tandas al azar (semilla fija)', () => {
+test('el orden de la bitacora aguanta 300 tandas al azar (semilla fija); con tope de 50 por embarque', () => {
   let seed = 12345;
   const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
   const fechas = ['2026-10-01', '2026-10-15', '2026-11-01', '2026-11-20', '2026-12-05', '2026-12-09'];
@@ -827,9 +832,9 @@ test('el orden de la bitacora aguanta 300 tandas al azar (semilla fija)', () => 
     const n = t < 280 ? 2 + Math.floor(rnd() * 8) : 60 + Math.floor(rnd() * 100);
     const hs = [];
     for (let i = 0; i < n; i++) hs.push(hecho({ id: 'h' + i, fecha: fechas[Math.floor(rnd() * fechas.length)], texto: 't' + i }));
-    const esperado = hs.map((h, i) => ({ h, i })).sort((p, q) => p.h.fecha === q.h.fecha ? p.i - q.i : (p.h.fecha < q.h.fecha ? 1 : -1)).map(x => x.h.id);
+    const esperado = hs.map(h => ({ h, i: win._despHechoId('CMI187', h.id, h.texto) })).sort((p, q) => p.h.fecha === q.h.fecha ? (p.i < q.i ? -1 : 1) : (p.h.fecha < q.h.fecha ? 1 : -1)).map(x => x.h.id).slice(0, 50);
     const r = aplicar(BASE(), [acc({}, { hechos: hs })], HOY);
-    assert.deepEqual(r.despachoHechos.map(h => h.id), esperado, JSON.stringify(hs.map(h => h.fecha)));
+    assert.deepEqual(r.despachoHechos.map(h => h.msgId), esperado, JSON.stringify(hs.map(h => h.fecha)));
   }
 });
 
@@ -964,9 +969,9 @@ test('la bitacora: mismo texto con distinto msgId son dos citas (el id forma par
 
 test('id manda sobre msgId cuando vienen los dos y distintos; msgId solo tambien sirve', () => {
   const h1 = Object.assign(hecho({ id: 'el-id' }), { msgId: 'el-msgid' });
-  assert.equal(aplicar(BASE(), [acc({}, { hechos: [h1] })], HOY).despachoHechos[0].id, 'el-id');
+  assert.equal(aplicar(BASE(), [acc({}, { hechos: [h1] })], HOY).despachoHechos[0].msgId, 'el-id');
   const h2 = { msgId: 'solo-msgid', fecha: '2026-12-01', texto: 't' };
-  assert.equal(aplicar(BASE(), [acc({}, { hechos: [h2] })], HOY).despachoHechos[0].id, 'solo-msgid');
+  assert.equal(aplicar(BASE(), [acc({}, { hechos: [h2] })], HOY).despachoHechos[0].msgId, 'solo-msgid');
 });
 
 test('aplicadas lleva el ref en cada entrada (campos y hechos)', () => {

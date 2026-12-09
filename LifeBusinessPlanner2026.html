@@ -1246,7 +1246,15 @@
     // Un equipo en v5.74 no tiene esta clave: el merge la lee como lista vacia y
     // apendea las decisiones del otro lado, asi que no borra ni revive nada.
     // mktDecididas comparte el motivo: su "deshacer" tambien escribe 'revocada'.
-    'asisDecididos'];
+    'asisDecididos',
+    // despachoHechos: la bitacora de Despachos, las citas literales de los correos
+    // que respaldan cada dato. Cada entrada {id, embarque, msgId, fecha, texto} con
+    // `id` UNICO y determinista a partir del contenido (hash de embarque+msgId+texto,
+    // ver _despHechoId): el merge indexa todo por `id`, y con el Message-ID como id
+    // las varias citas de un mismo correo se pisaban y se descartaban en silencio, y
+    // una lapida habria borrado todas a la vez. Los topes (_despRecortar) dejan lapida
+    // de lo recortado: sin ella el merge lo re-agrega desde el otro dispositivo.
+    'despachoHechos'];
 
   // Prune deletion tombstones older than 30 days to keep the blob lean
   // Exposed on window so the React component script (separate <script> tag) can call it
@@ -2900,6 +2908,73 @@ window._despValidar = function(hilo, hoy){
   return {campos:campos, avisos:rev.avisos};
 };
 
+// ---- La bitacora (despachoHechos): id determinista y topes con lapida ----
+// Hash de 2 x 53 bits (cyrb53, semillas 0 y 1). Es una huella de contenido, no
+// criptografia: lo que importa es que sea igual en la Mac y en el celular.
+window._despHash = function(str){
+  var s = String(str);
+  var cy = function(seed){
+    var h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (var i = 0, ch; i < s.length; i++) {
+      ch = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507); h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507); h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  };
+  return cy(0).toString(36) + '-' + cy(1).toString(36);
+};
+
+// El id de una entrada de la bitacora: unico y determinista desde el CONTENIDO
+// (embarque + Message-ID + texto exacto). Un reindexado del correo da el mismo id
+// y no duplica; dos correos distintos que citan la misma frase tienen msgId
+// distinto y se conservan los dos. La fecha no entra: es dato, no identidad.
+window._despHechoId = function(embarque, msgId, texto){
+  // con el largo por delante: ningun contenido (ni un \u0001 dentro del Message-ID) puede
+  // pasar de un campo al vecino y dar el mismo id que otra entrada
+  var e = String(embarque), m = String(msgId), t = String(texto);
+  return 'dh_' + window._despHash(e.length + ':' + e + '|' + m.length + ':' + m + '|' + t);
+};
+
+// Recorta la bitacora a los topes SIN que el recorte vuelva con la siguiente
+// mezcla: el merge re-agrega del otro dispositivo todo lo que no tenga lapida,
+// asi que cada entrada recortada deja su lapida en deletedIds. Es determinista
+// (fecha descendente, desempate por id) para que dos dispositivos que recortan
+// por separado elijan las MISMAS victimas, y monotono (lo que sale de un
+// subconjunto sale tambien de cualquier conjunto mayor), asi que converge.
+// No muta; devuelve {lista, deletedIds, recortados}. La lapida existente se
+// respeta (no se re-sella: un sello nuevo en cada pasada seria un cambio
+// perpetuo a subir a la nube).
+// Topes: 50 por embarque y 800 en total (~300 bytes por entrada, la cita llega
+// recortada a 200 por el servidor => unos 240 KB como maximo).
+window._despRecortar = function(lista, deletedIds, ahora){
+  var TOPE_EMB = 50, TOPE_TOTAL = 800;
+  var dels = Object.assign({}, deletedIds || {});
+  var arr = Array.isArray(lista) ? lista : [];
+  var con = [], sinId = [];
+  arr.forEach(function(x){
+    if (x && typeof x === 'object' && typeof x.id === 'string' && x.id) con.push(x); else sinId.push(x);
+  });
+  con.sort(function(p, q){
+    if (p.fecha !== q.fecha) return p.fecha < q.fecha ? 1 : -1;
+    return p.id < q.id ? -1 : (p.id > q.id ? 1 : 0);
+  });
+  var cuenta = Object.create(null), vivos = [], muertos = [];
+  con.forEach(function(x){
+    var e = String(x.embarque), n = cuenta[e] || 0;
+    if (n < TOPE_EMB) { cuenta[e] = n + 1; vivos.push(x); } else muertos.push(x);
+  });
+  if (vivos.length > TOPE_TOTAL) {
+    muertos = muertos.concat(vivos.slice(TOPE_TOTAL));
+    vivos = vivos.slice(0, TOPE_TOTAL);
+  }
+  var t = (typeof ahora === 'number' && isFinite(ahora)) ? ahora : Date.now();
+  muertos.forEach(function(x){ if (!dels[x.id]) dels[x.id] = t; });
+  return {lista: vivos.concat(sinId), deletedIds: dels, recortados: muertos};
+};
+
 // Estricta: lo unico que escribe en `imports` y en `despachoHechos`.
 // acciones: [{ref, importId, operacion, campos{}, hechos[{id|msgId, fecha, texto}]}]
 window._despAplicar = function(data, acciones, hoy){
@@ -2926,11 +3001,14 @@ window._despAplicar = function(data, acciones, hoy){
     if (pre === 'CMI' || pre === 'CTI') return pre + m[3] + (m[4] ? '-' + m[4] : '');
     return (m[4] && +m[4] >= 20) ? pre + '-' + m[3] + '-' + m[4] : null;   // el anio, desde 2020
   };
-  var clave = function(emb, id, texto){ return emb+'\u0001'+id+'\u0001'+texto; };
+  // la identidad de una entrada es su id de contenido (_despHechoId); las ya
+  // guardadas se recalculan por si vinieran en una forma anterior (id = msgId)
+  var dels = Object.assign({}, (data && data._deletedIds && typeof data._deletedIds === 'object') ? data._deletedIds : {});
   var visto = Object.create(null);
   bit.forEach(function(x){
-    if (x && typeof x === 'object') visto[clave(x.embarque, x.id, x.texto)] = 1;
+    if (x && typeof x === 'object') visto[window._despHechoId(x.embarque, x.msgId !== undefined ? x.msgId : x.id, x.texto)] = 1;
   });
+  var msgDe = Object.create(null);   // id de la entrada -> ref de aplicadas
   (Array.isArray(acciones) ? acciones : []).forEach(function(a){
     if (!a || typeof a !== 'object' || Array.isArray(a)) return;
     var ref = (typeof a.ref === 'string') ? a.ref.trim() : '';
@@ -3000,19 +3078,27 @@ window._despAplicar = function(data, acciones, hoy){
       if (typeof x.texto !== 'string' || !x.texto.trim() || x.texto.length > 1000) { no('hecho', 'hecho con texto vacío, que no es texto o de más de 1000 caracteres'); return; }
       // el embarque es un codigo, no prosa: se guarda normalizado y la dedup usa esa forma
       var emb = canon(ref) || ref;
-      var k = clave(emb, id, x.texto);
+      var k = window._despHechoId(emb, id, x.texto);
       if (visto[k]) return;
       visto[k] = 1;
-      nuevos.push({id:id, embarque:emb, fecha:x.fecha, texto:x.texto});
-      aplicadas.push({ref:ref, hecho:id});
+      // con lapida (borrada o recortada, aun sin podar) no se vuelve a escribir
+      if (dels[k]) return;
+      nuevos.push({id:k, embarque:emb, msgId:id, fecha:x.fecha, texto:x.texto});
+      var ap = {ref:ref, hecho:id};
+      aplicadas.push(ap);
+      msgDe[k] = ap;
     });
   });
-  // lo mas nuevo arriba; a igual fecha se conserva el orden de llegada
-  // (Array.prototype.sort es estable desde ES2019)
-  var orden = nuevos.slice().sort(function(p, q){
-    return p.fecha === q.fecha ? 0 : (p.fecha < q.fecha ? 1 : -1);
+  // lo mas nuevo arriba (desempate por id) y con los topes aplicados. Lo recortado
+  // deja lapida en `_deletedIds`: QUIEN GUARDE el resultado tiene que escribir
+  // tambien `_deletedIds`, o el recorte vuelve con la siguiente mezcla.
+  var rec = window._despRecortar(bit.concat(nuevos), dels, Date.now());
+  rec.recortados.forEach(function(x){
+    // un hecho nuevo que entro y salio en el mismo paso no se escribio
+    var ap = msgDe[x.id];
+    if (ap) aplicadas.splice(aplicadas.indexOf(ap), 1);
   });
-  return {imports:imports, despachoHechos:orden.concat(bit), aplicadas:aplicadas, avisos:avisos};
+  return {imports:imports, despachoHechos:rec.lista, aplicadas:aplicadas, avisos:avisos, _deletedIds:rec.deletedIds};
 };
 
 window._hechoInventario = function(d){
