@@ -20,7 +20,7 @@ const corte = (ini, fin) => {
 const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\n') + '\nreturn _impAutoriz;')();
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const win = {};
-for (const n of ['_despFecha', '_despHoyMs', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
+for (const n of ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
   '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
   new Function('window', '_impAutoriz', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz);
 }

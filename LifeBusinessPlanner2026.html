@@ -2980,6 +2980,21 @@ window._despRecortar = function(lista, deletedIds, ahora){
   return {lista: vivos.concat(sinId), deletedIds: dels, recortados: muertos};
 };
 
+// Un codigo de embarque COMPLETO, en su forma canonica, o null. CMI/CTI van
+// pegados al numero (CMI187); IMP y VBR-IMP llevan el anio de dos digitos
+// (IMP-052-26) y sin el no son un codigo: IMP-009 no se graba. Un sufijo de
+// dos digitos en CMI/CTI (CMI187-01) es otro codigo, no el mismo: probablemente
+// un despacho parcial, y adivinar que es el mismo embarque es el error que
+// el bloqueo de vinculo evita.
+window._despCanon = function(r){
+  var m = /^(CMI|CTI|IMP|(VBR)[\s-]*IMP)[\s-]*(\d+)(?:[\s-]+(\d{2}))?$/i.exec(String(r).trim());
+  if (!m) return null;
+  if (!/[1-9]/.test(m[3])) return null;               // numero cero: no es un codigo
+  var pre = m[2] ? 'VBR-IMP' : m[1].toUpperCase();
+  if (pre === 'CMI' || pre === 'CTI') return pre + m[3] + (m[4] ? '-' + m[4] : '');
+  return (m[4] && +m[4] >= 20) ? pre + '-' + m[3] + '-' + m[4] : null;   // el anio, desde 2020
+};
+
 // Estricta: lo unico que escribe en `imports` y en `despachoHechos`.
 // acciones: [{ref, importId, operacion, campos{}, hechos[{id|msgId, fecha, texto}]}]
 window._despAplicar = function(data, acciones, hoy){
@@ -2992,20 +3007,8 @@ window._despAplicar = function(data, acciones, hoy){
   var REG = {estado:'status', etaArica:'etaArica', etaAduana:'etaAduana', etaStorage:'etaStorage',
     limiteAduana:'limiteAduana', bultos:'bultos', bl:'bl', via:'via',
     autorizacion:'autorizacion', autorizacionFecha:'autorizacionFecha'};
-  // Un codigo de embarque COMPLETO, en su forma canonica, o null. CMI/CTI van
-  // pegados al numero (CMI187); IMP y VBR-IMP llevan el anio de dos digitos
-  // (IMP-052-26) y sin el no son un codigo: IMP-009 no se graba. Un sufijo de
-  // dos digitos en CMI/CTI (CMI187-01) es otro codigo, no el mismo: probablemente
-  // un despacho parcial, y adivinar que es el mismo embarque es el error que
-  // el bloqueo de vinculo evita.
-  var canon = function(r){
-    var m = /^(CMI|CTI|IMP|(VBR)[\s-]*IMP)[\s-]*(\d+)(?:[\s-]+(\d{2}))?$/i.exec(String(r).trim());
-    if (!m) return null;
-    if (!/[1-9]/.test(m[3])) return null;               // numero cero: no es un codigo
-    var pre = m[2] ? 'VBR-IMP' : m[1].toUpperCase();
-    if (pre === 'CMI' || pre === 'CTI') return pre + m[3] + (m[4] ? '-' + m[4] : '');
-    return (m[4] && +m[4] >= 20) ? pre + '-' + m[3] + '-' + m[4] : null;   // el anio, desde 2020
-  };
+  // El codigo canonico de un embarque vive en window._despCanon (la ficha lo usa para cruzar la bitacora).
+  var canon = window._despCanon;
   // la identidad de una entrada es su id de contenido (_despHechoId); las ya
   // guardadas se recalculan por si vinieran en una forma anterior (id = msgId)
   var dels = Object.assign({}, (data && data._deletedIds && typeof data._deletedIds === 'object') ? data._deletedIds : {});
@@ -3216,6 +3219,287 @@ window._despGuardar = function(data, items, hoy){
 // Lista y lapidas viajan JUNTAS: guardar solo la lista deja volver el recorte en la proxima mezcla.
 window._despPatch = function(prev, patch){
   return Object.assign({}, prev, {imports:patch.imports, despachoHechos:patch.despachoHechos, _deletedIds:patch._deletedIds});
+};
+
+// ---- La ficha del despacho (Importaciones) ----
+// Funciones PURAS: la pantalla solo las dibuja. Tres reglas que no se negocian:
+//  1. El texto de una cita viene de un correo: se pinta como texto, nunca como HTML. Y el archivo
+//     no tiene ErrorBoundary: una excepcion al pintar deja la app entera en blanco. Por eso todo
+//     campo se trata como si pudiera faltar o ser de otro tipo, y el armado entero va en try/catch.
+//  2. Los fondos se cruzan con el despacho por la cadena `operacion`, no por el id; la bitacora,
+//     por el codigo de embarque. Dos marcas de un mismo embarque ven lo mismo.
+//  3. Una fecha AAAA-MM-DD sale de la hora LOCAL (Bolivia es UTC-4: toISOString() la corre un dia).
+// La clave con la que se comparan dos codigos de embarque: la misma forma canonica que escribe la
+// compuerta (_despCanon); lo que no es un codigo completo se compara tal cual, en mayusculas.
+window._despClaveEmb = function(s){
+  if (typeof s !== 'string') return '';
+  var t = s.trim();
+  if (!t) return '';
+  return window._despCanon(t) || t.toUpperCase().replace(/\s+/g, ' ');
+};
+// El nombre de una operacion se compara sin mayusculas ni espacios de mas (el servidor ya
+// rechaza dos operaciones que solo difieren en eso).
+window._despClaveOp = function(s){
+  return (typeof s === 'string') ? s.trim().replace(/\s+/g, ' ').toLowerCase() : '';
+};
+// 12500 -> '12.500'; con decimales (dec) la coma es la decimal, como en el resto del modulo.
+window._despBs = function(n, dec){
+  if (typeof n !== 'number' || !isFinite(n)) return '—';
+  var d = dec > 0 ? dec : 0;
+  var s = Math.abs(n).toFixed(d).split('.');
+  var ent = s[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return (n < 0 ? '-' : '') + ent + (d ? ',' + s[1] : '');
+};
+window._despMarcaDe = function(clients, imp){
+  var id = (imp && typeof imp === 'object') ? imp.clientId : '';
+  if (typeof id === 'string' && id && Array.isArray(clients)) {
+    for (var i = 0; i < clients.length; i++) {
+      var c = clients[i];
+      if (c && typeof c === 'object' && c.id === id) {
+        var n = c.businessName || c.name;
+        if (typeof n === 'string' && n.trim()) return n.trim();
+      }
+    }
+  }
+  return 'Sin asignar';
+};
+// Lo que devolvio /despacho-fondos -> {estado: ok|vacio|error, operaciones, actualizado, error}.
+// El servidor nunca falla con un codigo de error: ante key faltante, invalida o datos ilegibles
+// contesta 200 con {error, operaciones: []}. Asi que `error` manda aunque venga con 200, y una
+// lista vacia es "no hay fondos publicados", no "fallo". Lo ilegible de una operacion se descarta;
+// un nivel que no es FIRME se presenta como SUPUESTO (nunca se sube a firme por duda).
+window._despFondosNorm = function(res){
+  var out = {estado:'vacio', operaciones:[], actualizado:null, error:''};
+  if (!res || typeof res !== 'object' || Array.isArray(res)) { out.estado = 'error'; out.error = 'sin respuesta'; return out; }
+  if (res.error) { out.estado = 'error'; out.error = (typeof res.error === 'string') ? res.error : 'error'; return out; }
+  if (!Array.isArray(res.operaciones)) { out.estado = 'error'; out.error = 'respuesta ilegible'; return out; }
+  var num = function(x){ return (typeof x === 'number' && isFinite(x)) ? x : null; };
+  var vistas = Object.create(null);
+  res.operaciones.forEach(function(o){
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return;
+    var k = window._despClaveOp(o.operacion);
+    if (!k || vistas[k]) return;
+    if (num(o.totalBs) === null || o.totalBs < 0) return;
+    vistas[k] = 1;
+    out.operaciones.push({operacion:o.operacion.trim().replace(/\s+/g, ' '), aduanaBs:num(o.aduanaBs), otrosBs:num(o.otrosBs),
+      totalBs:o.totalBs, tc:(num(o.tc) !== null && o.tc > 0) ? o.tc : null,
+      nivel:o.nivel === 'FIRME' ? 'FIRME' : 'SUPUESTO', calculadoEl:(typeof o.calculadoEl === 'string') ? o.calculadoEl : ''});
+  });
+  out.estado = out.operaciones.length ? 'ok' : 'vacio';
+  out.actualizado = (typeof res.actualizado === 'string') ? res.actualizado : null;
+  return out;
+};
+// Lee los fondos publicados. NUNCA rechaza: si fetch se cae, si la respuesta no es JSON o si el
+// servidor contesta con error, devuelve {estado:'error', operaciones:[]} y la pantalla sigue.
+window._despFondosTraer = function(fetchFn, base, key){
+  var falla = function(msg){ return {estado:'error', operaciones:[], actualizado:null, error:msg}; };
+  if (typeof fetchFn !== 'function' || !base || !key) return Promise.resolve(falla('sin configurar'));
+  var p;
+  try { p = Promise.resolve(fetchFn(base + '/despacho-fondos?key=' + encodeURIComponent(key))); }
+  catch (e) { return Promise.resolve(falla('sin conexión')); }
+  return p.then(function(r){
+    if (!r || r.ok === false) return falla('el servidor no respondió bien');
+    return Promise.resolve(r.json()).then(function(j){ return window._despFondosNorm(j); });
+  }).catch(function(){ return falla('sin conexión'); });
+};
+// El fondo de una operacion (por el nombre), o null. Tolera una lista sin normalizar.
+window._despFondoDe = function(operacion, fondos){
+  var k = window._despClaveOp(operacion);
+  if (!k || !fondos || typeof fondos !== 'object' || !Array.isArray(fondos.operaciones)) return null;
+  for (var i = 0; i < fondos.operaciones.length; i++) {
+    var o = fondos.operaciones[i];
+    if (o && typeof o === 'object' && window._despClaveOp(o.operacion) === k && typeof o.totalBs === 'number' && isFinite(o.totalBs)) return o;
+  }
+  return null;
+};
+// Un fondo para mostrar: montos, nivel, el DIA del calculo (local) y si ya esta viejo (mas de 30
+// dias). `calculadoEl` puede ser una marca de tiempo completa (la antiguedad se cuenta contra ella
+// y el dia sale de la hora local) o solo AAAA-MM-DD (ya es un dia: se muestra tal cual y se cuenta
+// por dias de calendario). Sin fecha legible no se inventa una antiguedad: `sinFecha`.
+window._despFondoVista = function(f, ahoraMs){
+  var DIA = 86400000;
+  var ahora = (typeof ahoraMs === 'number' && isFinite(ahoraMs)) ? ahoraMs : Date.now();
+  var num = function(x){ return (typeof x === 'number' && isFinite(x)) ? x : null; };
+  var o = (f && typeof f === 'object') ? f : {};
+  var v = {operacion:(typeof o.operacion === 'string') ? o.operacion : '', totalBs:num(o.totalBs), aduanaBs:num(o.aduanaBs), otrosBs:num(o.otrosBs),
+    tc:num(o.tc), nivel:o.nivel === 'FIRME' ? 'FIRME' : 'SUPUESTO', supuesto:o.nivel !== 'FIRME', dia:'', dias:null, viejo:false, sinFecha:true};
+  var ce = o.calculadoEl;
+  if (typeof ce === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ce) && window._despFecha(ce) !== null) {
+      var d = Math.round((window._despFecha(_impHoy(ahora)) - window._despFecha(ce)) / DIA);
+      v.dia = ce; v.dias = Math.max(0, d); v.viejo = d > 30; v.sinFecha = false;
+    } else if (/^\d{4}-\d{2}-\d{2}T/.test(ce) && isFinite(Date.parse(ce))) {
+      var ms = Date.parse(ce), dif = ahora - ms;
+      v.dia = _impHoy(ms); v.dias = Math.max(0, Math.floor(dif / DIA)); v.viejo = dif > 30 * DIA; v.sinFecha = false;
+    }
+  }
+  return v;
+};
+// Los tributos de un despacho: el CALCULADO si hay fondo de su operacion; si no, lo escrito a mano.
+// `mostrarManual` es lo unico que decide si el campo para escribir a mano aparece en el formulario.
+window._despTributos = function(imp, fondos, ahoraMs){
+  var i = (imp && typeof imp === 'object') ? imp : {};
+  var f = window._despFondoDe(i.operacion, fondos);
+  if (f) return {origen:'calculado', bs:f.totalBs, fondo:window._despFondoVista(f, ahoraMs), mostrarManual:false};
+  var n = _impNum((i.tributos !== null && typeof i.tributos === 'object') ? null : i.tributos);
+  return {origen:n > 0 ? 'manual' : '', bs:n, fondo:null, mostrarManual:true};
+};
+// KPI por marca: {marca: {bs, calculado, supuesto, viejo, compartida}}. Un fondo se cuenta UNA vez
+// por marca aunque varios despachos de esa marca compartan la operacion. `compartida`: la misma
+// operacion tambien cuenta en otra marca (el fondo es de la operacion entera, no se reparte).
+window._despTributosMarcas = function(imports, clients, fondos, ahoraMs){
+  var lista = Array.isArray(imports) ? imports.filter(function(x){ return x && typeof x === 'object'; }) : [];
+  var porOp = Object.create(null);
+  lista.forEach(function(i){
+    if (!window._despFondoDe(i.operacion, fondos)) return;
+    var k = window._despClaveOp(i.operacion);
+    (porOp[k] = porOp[k] || Object.create(null))[window._despMarcaDe(clients, i)] = 1;
+  });
+  var out = {}, usados = {};
+  lista.forEach(function(i){
+    var m = window._despMarcaDe(clients, i);
+    var r = out[m] = out[m] || {bs:0, calculado:false, supuesto:false, viejo:false, compartida:false};
+    var u = usados[m] = usados[m] || Object.create(null);
+    var t = window._despTributos(i, fondos, ahoraMs);
+    if (t.origen !== 'calculado') { r.bs += t.bs; return; }
+    var k = window._despClaveOp(i.operacion);
+    if (u[k]) return;
+    u[k] = 1;
+    r.bs += t.bs; r.calculado = true;
+    if (t.fondo.supuesto) r.supuesto = true;
+    if (t.fondo.viejo) r.viejo = true;
+    if (Object.keys(porOp[k]).length > 1) r.compartida = true;
+  });
+  return out;
+};
+// Las citas de un embarque (las de TODAS las marcas que lo comparten), lo mas nuevo arriba.
+window._despBitacora = function(data, imp){
+  var k = window._despClaveEmb((imp && typeof imp === 'object') ? imp.embarque : '');
+  var arr = (data && Array.isArray(data.despachoHechos)) ? data.despachoHechos : [];
+  if (!k) return [];
+  var out = arr.filter(function(x){
+    return x && typeof x === 'object' && typeof x.texto === 'string' && x.texto.trim() && window._despClaveEmb(x.embarque) === k;
+  }).map(function(x){
+    return {id:(typeof x.id === 'string') ? x.id : '', fecha:(typeof x.fecha === 'string') ? x.fecha : '', texto:x.texto};
+  });
+  var ms = function(h){ var t = window._despFecha(h.fecha); return t === null ? -Infinity : t; };
+  out.sort(function(p, q){
+    var a = ms(p), b = ms(q);
+    if (a !== b) return a < b ? 1 : -1;
+    return p.id < q.id ? -1 : (p.id > q.id ? 1 : 0);
+  });
+  return out;
+};
+// Otras marcas que comparten el embarque (por codigo) o la operacion (por nombre) con este despacho.
+window._despComparten = function(data, imp, por){
+  var i = (imp && typeof imp === 'object') ? imp : {};
+  var clave = por === 'operacion' ? window._despClaveOp : window._despClaveEmb;
+  var k = clave(por === 'operacion' ? i.operacion : i.embarque);
+  var lista = (data && Array.isArray(data.imports)) ? data.imports : [];
+  var clients = data && data.clients;
+  var propia = window._despMarcaDe(clients, i), out = [];
+  if (!k) return out;
+  lista.forEach(function(x){
+    if (!x || typeof x !== 'object' || x === imp || (x.id !== undefined && x.id === i.id)) return;
+    if (clave(por === 'operacion' ? x.operacion : x.embarque) !== k) return;
+    var m = window._despMarcaDe(clients, x);
+    if (m !== propia && out.indexOf(m) < 0) out.push(m);
+  });
+  return out;
+};
+// Desde cuando no hay novedades: la cita mas reciente contra HOY (dias de calendario, sin husos).
+window._despNovedades = function(bit, hoy){
+  var DIA = 86400000;
+  var lista = Array.isArray(bit) ? bit : [];
+  var mejor = null, mejorMs = -Infinity;
+  lista.forEach(function(x){
+    var t = (x && typeof x === 'object') ? window._despFecha(x.fecha) : null;
+    if (t !== null && t > mejorMs) { mejorMs = t; mejor = x.fecha; }
+  });
+  if (mejor === null) {
+    return {ultima:null, dias:null, texto:lista.length ? 'Hay citas de este embarque, pero ninguna con fecha legible.' : 'Todavía no hay correos de este embarque.'};
+  }
+  var dias = Math.round((window._despHoyMs(hoy) - mejorMs) / DIA);
+  var texto = dias === 0 ? 'Último correo: hoy'
+    : dias < 0 ? 'Último correo: ' + mejor
+    : 'Sin correos nuevos desde el ' + mejor + ' (hace ' + dias + ' día' + (dias === 1 ? '' : 's') + ')';
+  return {ultima:mejor, dias:dias, texto:texto};
+};
+// Todo lo que la ficha dibuja, ya limpio: cadenas, numeros y listas. Si algo falla devuelve
+// {ok:false} y la ficha lo dice; nunca deja pasar la excepcion al render.
+window._despFichaVista = function(imp, data, fondos, ahoraMs){
+  try {
+    var ahora = (typeof ahoraMs === 'number' && isFinite(ahoraMs)) ? ahoraMs : Date.now();
+    var hoy = _impHoy(ahora);
+    var i = (imp && typeof imp === 'object' && !Array.isArray(imp)) ? imp : {};
+    var cad = function(x){ return typeof x === 'string' ? x.trim() : (typeof x === 'number' && isFinite(x) ? String(x) : ''); };
+    var emb = cad(i.embarque);
+    var via = cad(i.via).toUpperCase();
+    var fechas = [['Despacho', i.dateDispatch], ['ETA Arica', i.etaArica], ['ETA Aduana', i.etaAduana], ['ETA Almacén', i.etaStorage],
+      ['Límite en aduana', i.limiteAduana], ['Recibido', i.received]].map(function(p){ return [p[0], cad(p[1])]; })
+      .filter(function(p){ return p[1]; });
+    var au = null;
+    try { var a = _impAutoriz(i, hoy); if (a && typeof a.texto === 'string') au = {texto:a.texto, nivel:cad(a.nivel)}; } catch (e) { au = null; }
+    var aut = cad(i.autorizacion).toUpperCase(), autF = cad(i.autorizacionFecha);
+    var registro = aut === 'APROBADA' ? 'Autorización previa: Aprobada' + (autF ? ' el ' + autF : '')
+      : aut === 'SOLICITADA' ? 'Autorización previa: Solicitada' + (autF ? ' (' + autF + ')' : '')
+      : aut ? 'Autorización previa: ' + cad(i.autorizacion)
+      : 'Sin registro de autorización previa';
+    var op = cad(i.operacion);
+    var f = window._despFondoDe(op, fondos);
+    var fondoEstado = !op ? 'sin-operacion' : f ? 'ok'
+      : (!fondos || typeof fondos !== 'object') ? 'error'
+      : fondos.estado === 'cargando' ? 'cargando' : fondos.estado === 'error' ? 'error' : 'no-publicado';
+    var manual = _impNum((i.tributos !== null && typeof i.tributos === 'object') ? null : i.tributos);
+    var bit = window._despBitacora(data, i);
+    return {ok:true, marca:window._despMarcaDe(data && data.clients, i), temporada:cad(i.season), estado:cad(i.status),
+      embarque:emb, embarqueOrigen:emb ? (i.embarqueAuto === true ? 'inferido' : (i.embarqueAuto === false ? 'persona' : '')) : '',
+      operacion:op, via:via === 'MARITIMO' ? 'Marítimo' : via === 'AEREO' ? 'Aéreo' : cad(i.via),
+      prendas:_impNum(i.items), monto:_impNum(i.amount), bultos:_impNum(i.bultos), fechas:fechas,
+      autorizacion:au, registroAut:registro,
+      fondo:f ? window._despFondoVista(f, ahora) : null, fondoEstado:fondoEstado, tributosManual:manual > 0 ? manual : null,
+      bitacora:bit, comparten:window._despComparten(data, i, 'embarque'), compartenFondo:window._despComparten(data, i, 'operacion'),
+      novedades:emb ? window._despNovedades(bit, hoy).texto : 'Sin embarque: no se pueden vincular los correos a este despacho.'};
+  } catch (e) { return {ok:false}; }
+};
+// Lo que se guarda del embarque y la operacion al editar a mano. Lo que escribe una persona queda
+// "fijado por una persona" (embarqueAuto:false), salvo que sea el MISMO embarque que ya tenia
+// (escrito distinto): ahi no cambia quien lo puso. Vacio no deja marca de nadie.
+window._despFichaForm = function(form, previo){
+  var f = (form && typeof form === 'object') ? form : {};
+  var p = (previo && typeof previo === 'object') ? previo : null;
+  var raw = (typeof f.embarque === 'string') ? f.embarque.trim() : '';
+  var op = (typeof f.operacion === 'string') ? f.operacion.trim() : '';
+  if (!raw) return {embarque:'', operacion:op};
+  var emb = window._despCanon(raw) || raw, out = {embarque:emb, operacion:op};
+  var antes = p ? window._despClaveEmb(p.embarque) : '';
+  if (antes && antes === window._despClaveEmb(emb)) { if (typeof p.embarqueAuto === 'boolean') out.embarqueAuto = p.embarqueAuto; }
+  else out.embarqueAuto = false;
+  return out;
+};
+// El CSV de Despachos. Una coma o un salto de linea escritos a mano no corren las columnas.
+window._despCsv = function(lista, clients, fondos, ahoraMs){
+  var cab = ['Franquicia','Temporada','Prendas','Monto ($US)','Estado','Despacho','ETA Arica','ETA Aduana','ETA Almacén','Límite Aduana','Tributos Bs','Bultos','Recibido','Observaciones','Vía','Autorización previa','Autorización aprobada el','Embarque','Operación','Fondos calculados Bs','Nivel del cálculo'];
+  var t = function(x){
+    var s = (typeof x === 'string') ? x : (typeof x === 'number' && isFinite(x) ? String(x) : '');
+    return s.replace(/,/g, ';').replace(/[\r\n]+/g, ' ');
+  };
+  var filas = (Array.isArray(lista) ? lista : []).map(function(x){
+    var i = (x && typeof x === 'object') ? x : {};
+    var tr = window._despTributos(i, fondos, ahoraMs);
+    return [window._despMarcaDe(clients, i), i.season, i.items, i.amount, i.status, i.dateDispatch, i.etaArica, i.etaAduana, i.etaStorage,
+      i.limiteAduana, i.tributos, i.bultos, i.received, i.notes, i.via, i.autorizacion, i.autorizacionFecha, i.embarque, i.operacion,
+      tr.fondo ? String(tr.fondo.totalBs) : '', tr.fondo ? tr.fondo.nivel : ''].map(t);
+  });
+  return [cab].concat(filas).map(function(r){ return r.join(','); }).join('\n');
+};
+// Los hilos que el correo no pudo vincular a ningun despacho (menos los que la persona descarto en la
+// tarjeta del inicio). Cada fila trae lo que pasaria al guardarla (_despVista): solo citas.
+window._despSinVincular = function(items, decididas, data, hoy){
+  var lista = (Array.isArray(items) ? items : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); });
+  return window._tpFiltrar(lista, decididas).filter(function(it){
+    return !it.importId && typeof it.ref === 'string' && it.ref;
+  }).map(function(it){ return {it:it, v:window._despVista(it, data, hoy)}; });
 };
 
 window._hechoInventario = function(d){
@@ -22390,6 +22674,157 @@ function _impHoy(ms) {
 }
 var _IMP_AUT_COLOR = { ok: '#4CAF50', espera: 'var(--text-dim)', pedir: '#FF9800', tarde: '#ef4444', dato: 'var(--text-dim)' };
 
+// La ficha de un despacho: el despacho completo, con lo que el correo aporto (la bitacora de citas)
+// y lo que el dinero dice (los fondos calculados). Solo dibuja lo que arma _despFichaVista.
+// Todo texto va como hijo de React (texto, nunca HTML); pensada para una columna angosta.
+var DespachoFicha = function DespachoFicha(props) {
+  var vm = props && props.vm;
+  var h = React.createElement;
+  var caja = function(k, titulo, hijos){
+    return h('div',{key:k,style:{background:'rgba(255,255,255,.04)',border:'1px solid var(--border)',borderRadius:10,padding:'10px 12px',marginBottom:8}},
+      h('div',{style:{fontSize:11,fontWeight:800,marginBottom:6}},titulo), hijos);
+  };
+  var linea = function(k, txt, estilo){
+    return h('div',{key:k,style:Object.assign({fontSize:11,padding:'2px 0',overflowWrap:'anywhere'},estilo||{})},txt);
+  };
+  var chip = function(k, txt, color){
+    return h('span',{key:k,style:{fontSize:9,padding:'2px 7px',borderRadius:8,background:color+'22',color:color,fontWeight:700,whiteSpace:'nowrap',marginRight:6}},txt);
+  };
+  if (!vm || vm.ok !== true) {
+    return h('div',{style:{fontSize:12,color:'var(--text-dim)',padding:12}},'No pude armar la ficha de este despacho.');
+  }
+  var bs = window._despBs;
+  var colorNivel = {ok:'#4CAF50',espera:'var(--text-dim)',pedir:'#FF9800',tarde:'#ef4444',dato:'var(--text-dim)'};
+  var f = vm.fondo;
+  var fondoHijos = [];
+  if (f) {
+    fondoHijos.push(h('div',{key:'t',style:{fontSize:18,fontWeight:800}},'Bs '+bs(f.totalBs)));
+    fondoHijos.push(linea('d','Aduana Bs '+bs(f.aduanaBs)+' · Otros Bs '+bs(f.otrosBs)+(f.tc ? ' · TC '+bs(f.tc,2) : '')));
+    fondoHijos.push(h('div',{key:'n',style:{padding:'4px 0'}},
+      f.supuesto ? chip('s','SUPUESTO','#FF9800') : chip('f','FIRME','#4CAF50'),
+      f.viejo ? chip('v','VIEJO · más de 30 días','#ef4444') : null));
+    if (f.supuesto) fondoHijos.push(linea('sg','Estimación, no confirmada.',{color:'#FF9800'}));
+    fondoHijos.push(f.sinFecha
+      ? linea('c','Sin fecha de cálculo legible.',{color:'#FF9800'})
+      : linea('c','Calculado el '+f.dia+(f.dias !== null ? ' (hace '+f.dias+' día'+(f.dias === 1 ? '' : 's')+')' : ''),{color:f.viejo ? '#ef4444' : 'var(--text-dim)'}));
+    if (vm.compartenFondo.length) fondoHijos.push(linea('cf','Esta operación también cuenta para: '+vm.compartenFondo.join(', ')+' (el fondo es de la operación entera, no se reparte).',{color:'var(--text-dim)'}));
+  } else {
+    var motivo = {'sin-operacion':'Sin operación: no se puede cruzar con los fondos calculados.',
+      'error':'No pude leer los fondos publicados.', 'cargando':'Leyendo los fondos…'}[vm.fondoEstado]
+      || 'No hay fondos publicados para la operación «'+vm.operacion+'».';
+    fondoHijos.push(linea('m',motivo,{color:'var(--text-dim)'}));
+    if (vm.tributosManual !== null) fondoHijos.push(linea('tm','Tributos a mano: Bs '+bs(vm.tributosManual)));
+  }
+  var citas = vm.bitacora.map(function(c, i){
+    return h('div',{key:'c'+i,style:{padding:'5px 0',borderTop:'1px dashed var(--border)',overflowWrap:'anywhere'}},
+      h('div',{style:{fontSize:10,fontStyle:'italic'}},'“'+c.texto+'”'),
+      c.fecha ? h('div',{style:{fontSize:9,color:'var(--text-dim)'}},c.fecha) : null);
+  });
+  return h('div',null,
+    h('div',{style:{marginBottom:8}},
+      h('div',{style:{fontSize:14,fontWeight:800}},'['+vm.marca+']'+(vm.temporada ? ' · '+vm.temporada : '')),
+      vm.estado ? h('div',{style:{fontSize:10,color:'var(--text-dim)'}},vm.estado) : null),
+    caja('dat','Despacho',[
+      linea('e','Embarque: '+(vm.embarque || 'sin definir')+(vm.embarqueOrigen === 'inferido' ? ' (inferido por el sistema)' : vm.embarqueOrigen === 'persona' ? ' (fijado por una persona)' : '')),
+      linea('o','Operación del cálculo: '+(vm.operacion || 'sin definir')),
+      vm.via ? linea('v','Vía: '+vm.via) : null,
+      linea('p',vm.prendas.toLocaleString()+' prendas · US$ '+vm.monto.toLocaleString()+(vm.bultos ? ' · '+vm.bultos.toLocaleString()+' bultos' : '')),
+      h('div',{key:'fe',style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:'2px 10px',marginTop:4}},
+        vm.fechas.map(function(p, i){ return h('div',{key:'f'+i,style:{fontSize:10,color:'var(--text-dim)'}},p[0]+': '+p[1]); }))]),
+    caja('aut','Autorización previa',[
+      vm.autorizacion ? linea('au','🛂 '+vm.autorizacion.texto,{fontWeight:700,color:colorNivel[vm.autorizacion.nivel] || 'var(--text-dim)'}) : null,
+      linea('re',vm.registroAut,{color:'var(--text-dim)'})]),
+    caja('fon','Fondos para desaduanizar',fondoHijos),
+    caja('bit','Correos de este embarque',[
+      linea('nov',vm.novedades,{fontWeight:700}),
+      vm.comparten.length ? linea('cp','Embarque compartido con: '+vm.comparten.join(', '),{color:'var(--text-dim)'}) : null,
+      citas]));
+};
+
+// El campo de tributos del formulario: se escribe a mano SOLO si no hay fondos calculados para la
+// operacion del despacho. Si los hay, manda el calculo y se muestra solo lectura.
+var CampoTributos = function CampoTributos(props) {
+  var form = props.form || {};
+  var t = window._despTributos(form, props.fondos, props.ahora);
+  var h = React.createElement;
+  var etiqueta = h('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧾 Tributos Bs');
+  if (t.mostrarManual) {
+    return h('div',null, etiqueta,
+      h('input',{placeholder:'Tributos en Bs',type:'number',value:(form.tributos === undefined || form.tributos === null) ? '' : form.tributos,
+        onChange:function(e){ var v = e.target.value; props.setForm(function(f){ return Object.assign({},f,{tributos:v}); }); }}));
+  }
+  return h('div',null, etiqueta,
+    h('div',{style:{fontSize:12,fontWeight:700,padding:'6px 0'}},'Bs '+window._despBs(t.bs)+' (calculado'+(t.fondo.supuesto ? ', SUPUESTO' : '')+')'),
+    h('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Hay fondos publicados para esta operación: el valor a mano no se usa.'));
+};
+
+// Hilos de correo que no se pudieron vincular a ningun despacho. Guardar uno escribe SOLO la cita en
+// la bitacora: sin despacho no hay donde poner campos, y la lista no promete otra cosa. Se lee del
+// servidor recien cuando la persona la abre (cada lectura sin cache cuesta un analisis).
+var DespachosSinVincular = function DespachosSinVincular(props) {
+  var data = props.data, setData = props.setData;
+  var hoy = props.hoy || _impHoy();
+  var h = React.createElement;
+  var _a = useState(false), abierto = _a[0], setAbierto = _a[1];
+  var _b = useState(null), items = _b[0], setItems = _b[1];
+  var _c = useState(''), err = _c[0], setErr = _c[1];
+  var _d = useState(false), cargando = _d[0], setCargando = _d[1];
+  var _e = useState(null), hecho = _e[0], setHecho = _e[1];
+  var traer = function(){
+    var key = localStorage.getItem('lbp_sync_key') || '';
+    if (!window.LBP_WORKER_URL || !key) { setErr('Configurá el Worker URL en Cloud & Sync.'); return; }
+    setCargando(true); setErr('');
+    fetch(window.LBP_WORKER_URL+'/despacho-updates?key='+encodeURIComponent(key))
+      .then(function(r){ return r.json(); })
+      .then(function(res){
+        setCargando(false);
+        if (!res || res.error) { setItems(null); setErr((res && typeof res.error === 'string' && res.error) || 'No pude leer los correos de despachos.'); return; }
+        setItems(window._despItems(res, data, hoy));
+      })
+      .catch(function(){ setCargando(false); setItems(null); setErr('Error de red al leer los correos de despachos.'); });
+  };
+  var abrir = function(){ setAbierto(true); setHecho(null); if (!items) traer(); };
+  var guardar = function(it){
+    var uno = Object.assign({}, it, {incluir:true, forzar:false});
+    var r = window._despGuardar(data, [uno], hoy);
+    setData(function(prev){ return window._despPatch(prev, window._despGuardar(prev, [uno], hoy).patch); });
+    setHecho(r.hayCambios ? 'Guardada la cita en la bitácora.' : 'No se guardó nada.');
+  };
+  var boton = function(k, txt, onClick, estilo){
+    return h('button',{key:k,className:'btn btn-secondary',style:Object.assign({width:'100%',fontSize:11},estilo||{}),onClick:onClick},txt);
+  };
+  if (!abierto) return h('div',{style:{marginTop:12}}, boton('a','📧 Hilos de correo sin despacho',abrir));
+  var filas = [];
+  var roto = false;
+  try { filas = window._despSinVincular(items || [], data && data.despDecididos, data, hoy); } catch (e) { roto = true; }
+  var cuerpo;
+  if (cargando) cuerpo = h('div',{style:{fontSize:11,color:'var(--text-dim)'}},'Leyendo los correos…');
+  else if (err) cuerpo = h('div',{style:{fontSize:11,color:'#F59E0B'}},err);
+  else if (roto) cuerpo = h('div',{style:{fontSize:11,color:'var(--text-dim)'}},'No pude interpretar la respuesta de los correos de despachos.');
+  else if (!items) cuerpo = null;
+  else if (!filas.length) cuerpo = h('div',{style:{fontSize:11,color:'var(--text-dim)'}},'No hay hilos sin despacho.');
+  else cuerpo = filas.map(function(fila){
+    var it = fila.it;
+    var hs = (Array.isArray(it.hechos) ? it.hechos : []).filter(function(x){ return x && typeof x === 'object' && typeof x.texto === 'string'; });
+    return h('div',{key:it.id,style:{border:'1px solid var(--border)',borderRadius:10,padding:10,marginBottom:8}},
+      h('div',{style:{fontSize:12,fontWeight:800,overflowWrap:'anywhere'}},it.ref),
+      (typeof it.asunto === 'string' && it.asunto) ? h('div',{style:{fontSize:10,color:'var(--text-dim)',overflowWrap:'anywhere'}},it.asunto) : null,
+      h('div',{style:{fontSize:10,color:'#F59E0B',margin:'4px 0'}},'Sin despacho vinculado: al guardar solo se escribe la cita en la bitácora; no se llena ningún campo del despacho.'),
+      hs.map(function(x, j){
+        return h('div',{key:'h'+j,style:{fontSize:10,fontStyle:'italic',color:'var(--text-dim)',padding:'3px 0',borderTop:'1px dashed var(--border)',overflowWrap:'anywhere'}},
+          '“'+x.texto+'”'+((typeof x.fecha === 'string' && x.fecha) ? ' — '+x.fecha : ''));
+      }),
+      fila.v.ya
+        ? h('div',{style:{fontSize:10,color:'#4CAF50',marginTop:4}},'ya guardada')
+        : boton('g','Guardar solo la cita',function(){ guardar(it); },{marginTop:6}));
+  });
+  return h('div',{style:{marginTop:12}},
+    h('div',{style:{fontSize:12,fontWeight:800,marginBottom:6}},'📧 Hilos de correo sin despacho'),
+    hecho ? h('div',{style:{fontSize:11,marginBottom:6}},hecho) : null,
+    cuerpo,
+    boton('c','Cerrar',function(){ setAbierto(false); },{marginTop:4}));
+};
+
 var ImportsScreen = function ImportsScreen(_ref_imp) {
   var data = _ref_imp.data, setData = _ref_imp.setData;
   var _iTab = useState('despachos'), _iTab2 = _slicedToArray(_iTab, 2), iTab = _iTab2[0], setITab = _iTab2[1];
@@ -22400,9 +22835,19 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
   var _iAiLoad = useState(false), _iAiLoad2 = _slicedToArray(_iAiLoad, 2), iAiLoad = _iAiLoad2[0], setIAiLoad = _iAiLoad2[1];
   var _iAiRes = useState(null), _iAiRes2 = _slicedToArray(_iAiRes, 2), iAiRes = _iAiRes2[0], setIAiRes = _iAiRes2[1];
   var _iAiErr = useState(''), _iAiErr2 = _slicedToArray(_iAiErr, 2), iAiErr = _iAiErr2[0], setIAiErr = _iAiErr2[1];
-  var emptyForm = {clientId:'',season:'',items:'',amount:'',status:'PENDIENTE',dateDispatch:'',etaArica:'',etaAduana:'',etaStorage:'',limiteAduana:'',tributos:'',bultos:'',received:'',notes:'',via:'',autorizacion:'',autorizacionFecha:''};
+  var emptyForm = {clientId:'',season:'',items:'',amount:'',status:'PENDIENTE',dateDispatch:'',etaArica:'',etaAduana:'',etaStorage:'',limiteAduana:'',tributos:'',bultos:'',received:'',notes:'',via:'',autorizacion:'',autorizacionFecha:'',embarque:'',operacion:''};
   var _iForm = useState(emptyForm), _iForm2 = _slicedToArray(_iForm, 2), iForm = _iForm2[0], setIForm = _iForm2[1];
+  var _iFon = useState({estado:'cargando', operaciones:[], actualizado:null, error:''}), iFondos = _iFon[0], setIFondos = _iFon[1];
+  var _iFic = useState(null), iFicha = _iFic[0], setIFicha = _iFic[1];
   var imports = data.imports || [];
+  // Los fondos calculados (los publica la Mac): se leen una vez al abrir. Si el servidor no
+  // contesta o contesta con error, la pantalla sigue y el campo de tributos a mano queda disponible.
+  useEffect(function() {
+    var vivo = true;
+    window._despFondosTraer(function(u){ return fetch(u); }, window.LBP_WORKER_URL, localStorage.getItem('lbp_sync_key') || '')
+      .then(function(r){ if (vivo) setIFondos(r); });
+    return function(){ vivo = false; };
+  }, []);
   // Abrir el item que pidio un vinculo, la busqueda o una notificacion.
   useEffect(function() {
     var pe = window._lbpPendingEdit;
@@ -22424,6 +22869,10 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
   filtered = filtered.slice().sort(function(a,b){return (b.dateDispatch||'').localeCompare(a.dateDispatch||'');});
   var saveImport = function() {
     var imp = Object.assign({}, iForm, {id: iEdit ? iEdit.id : 'imp_'+Date.now()});
+    // embarque y operacion: normalizados; lo que escribe una persona queda "fijado por una persona"
+    var _fe = window._despFichaForm(iForm, iEdit);
+    imp.embarque = _fe.embarque; imp.operacion = _fe.operacion;
+    if ('embarqueAuto' in _fe) imp.embarqueAuto = _fe.embarqueAuto; else delete imp.embarqueAuto;
     var newImports = iEdit
       ? imports.map(function(x){return x.id===iEdit.id ? imp : x;})
       : [imp].concat(imports);
@@ -22434,25 +22883,21 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
     setData(function(d){return Object.assign({},d,{imports:(d.imports||[]).filter(function(x){return x.id!==id;})});});
   };
   var exportCSV = function() {
-    var headers = ['Franquicia','Temporada','Prendas','Monto ($US)','Estado','Despacho','ETA Arica','ETA Aduana','ETA Almacén','Límite Aduana','Tributos Bs','Bultos','Recibido','Observaciones','Vía','Autorización previa','Autorización aprobada el'];
-    var rows = filtered.map(function(imp){
-      var c = allClients.find(function(x){return x.id===imp.clientId;});
-      return [c?(c.businessName||c.name):'',imp.season||'',imp.items||'',imp.amount||'',imp.status||'',imp.dateDispatch||'',imp.etaArica||'',imp.etaAduana||'',imp.etaStorage||'',imp.limiteAduana||'',imp.tributos||'',imp.bultos||'',imp.received||'',(imp.notes||'').replace(/,/g,';'),imp.via||'',imp.autorizacion||'',imp.autorizacionFecha||''];
-    });
-    var csv = [headers].concat(rows).map(function(r){return r.join(',');}).join('\n');
+    var csv = window._despCsv(filtered, allClients, iFondos, Date.now());
     try { navigator.clipboard.writeText(csv); alert('CSV copiado al portapapeles'); } catch(e) {}
   };
   var sBadge = function(s) {
     return React.createElement('span',{style:{fontSize:9,padding:'2px 6px',borderRadius:8,background:(IMPORT_STATUS_COLORS[s]||'#888')+'22',color:IMPORT_STATUS_COLORS[s]||'#888',fontWeight:700,whiteSpace:'nowrap'}},s);
   };
   var byBrand = {};
+  // Tributos por marca: el CALCULADO cuando hay fondo de la operacion, lo escrito a mano si no
+  var _tribMarcas = window._despTributosMarcas(imports, allClients, iFondos, Date.now());
   imports.forEach(function(imp){
-    var c = allClients.find(function(x){return x.id===imp.clientId;});
-    var brand = c?(c.businessName||c.name):'Sin asignar';
-    if(!byBrand[brand]) byBrand[brand]={total:0,items:0,received:0,pending:0,tributos:0,porVencer:0};
+    var brand = window._despMarcaDe(allClients, imp);
+    if(!byBrand[brand]) byBrand[brand]={total:0,items:0,received:0,pending:0,tributos:0,porVencer:0,trib:_tribMarcas[brand]||null};
     byBrand[brand].total += _impNum(imp.amount);
     byBrand[brand].items += _impNum(imp.items);
-    byBrand[brand].tributos += _impNum(imp.tributos);
+    byBrand[brand].tributos = byBrand[brand].trib ? byBrand[brand].trib.bs : 0;
     var _d=_impDiasLimite(imp);
     if(_d!==null&&_d<=7) byBrand[brand].porVencer++;
     if(imp.status==='RECIBIDO') byBrand[brand].received++;
@@ -22698,7 +23143,8 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
                   ),
                   React.createElement('div',{style:{display:'flex',gap:6,alignItems:'center'}},
                     sBadge(imp.status||'PENDIENTE'),
-                    /*#__PURE__*/React.createElement("div", {className: "acciones"}, React.createElement('button',{className:'btn-edit',style:{fontSize:11},onClick:function(){setIEdit(imp);setIForm(Object.assign({},imp));setIModal(true);}},'✏️'),
+                    /*#__PURE__*/React.createElement("div", {className: "acciones"}, React.createElement('button',{className:'btn-edit',style:{fontSize:11},title:'Ficha del despacho',onClick:function(){setIFicha(imp.id);}},'📄'),
+                    React.createElement('button',{className:'btn-edit',style:{fontSize:11},onClick:function(){setIEdit(imp);setIForm(Object.assign({},imp));setIModal(true);}},'✏️'),
                     React.createElement('button',{className:'btn btn-danger btn-sm',style:{fontSize:10,padding:'2px 6px'},onClick:function(){_borrarConDeshacer(_nombreDe(imp), function(){ deleteImport(imp.id); });}},'🗑'))
                   )
                 ),
@@ -22714,13 +23160,15 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
                   imp.etaAduana&&React.createElement('span',null,'🏛 Aduana: '+imp.etaAduana),
                   imp.etaStorage&&React.createElement('span',null,'🏭 Almacén: '+imp.etaStorage),
                   imp.bultos&&React.createElement('span',null,'🧳 '+_impNum(imp.bultos).toLocaleString()+' bultos'),
-                  imp.tributos&&React.createElement('span',null,'🧾 Tributos Bs '+_impNum(imp.tributos).toLocaleString()),
+                  typeof imp.embarque==='string'&&imp.embarque&&React.createElement('span',null,'🔖 '+imp.embarque),
+                  (function(){ var _tr=window._despTributos(imp,iFondos,Date.now()); return _tr.bs>0&&React.createElement('span',null,'🧾 Tributos Bs '+_tr.bs.toLocaleString()+(_tr.origen==='calculado'?(_tr.fondo.supuesto?' (calculado · SUPUESTO)':' (calculado)'):'')); })(),
                   imp.received&&React.createElement('span',null,'✅ Recibido: '+imp.received)
                 ),
                 imp.notes&&React.createElement('div',{style:{marginTop:4,fontSize:10,color:'var(--text-dim)',fontStyle:'italic'}},imp.notes)
               );
             }),
-        filtered.length>0&&React.createElement('button',{className:'btn btn-secondary',style:{width:'100%',marginTop:8},onClick:exportCSV},'📋 Exportar CSV')
+        filtered.length>0&&React.createElement('button',{className:'btn btn-secondary',style:{width:'100%',marginTop:8},onClick:exportCSV},'📋 Exportar CSV'),
+        React.createElement(DespachosSinVincular,{data:data,setData:setData})
       ),
       iTab==='resumen'&&React.createElement('div',null,
         Object.keys(byBrand).length===0
@@ -22744,7 +23192,9 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
                     React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'En proceso')),
                   stats.tributos>0&&React.createElement('div',{style:{background:'rgba(107,63,160,0.08)',borderRadius:8,padding:'8px',textAlign:'center'}},
                     React.createElement('div',{style:{fontSize:18,fontWeight:800,color:'var(--purple-light)'}},'Bs '+stats.tributos.toLocaleString()),
-                    React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Tributos')),
+                    React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Tributos'),
+                    stats.trib&&stats.trib.calculado&&React.createElement('div',{style:{fontSize:9,color:stats.trib.supuesto||stats.trib.viejo?'#FF9800':'var(--text-dim)',marginTop:2}},
+                      'incluye fondos calculados'+(stats.trib.supuesto?' · SUPUESTO':'')+(stats.trib.viejo?' · de hace más de 30 días':'')+(stats.trib.compartida?' · operación compartida con otra marca':''))),
                   stats.porVencer>0&&React.createElement('div',{style:{background:'rgba(239,68,68,0.08)',borderRadius:8,padding:'8px',textAlign:'center'}},
                     React.createElement('div',{style:{fontSize:18,fontWeight:800,color:'#ef4444'}},stats.porVencer),
                     React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Límite ≤ 7 días'))
@@ -22796,7 +23246,14 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
         ),
         React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}},
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧳 Bultos'),React.createElement('input',{placeholder:'Cantidad de bultos',type:'number',value:iForm.bultos,onChange:function(e){setIForm(function(f){return Object.assign({},f,{bultos:e.target.value});})}})),
-          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧾 Tributos Bs'),React.createElement('input',{placeholder:'Tributos en Bs',type:'number',value:iForm.tributos,onChange:function(e){setIForm(function(f){return Object.assign({},f,{tributos:e.target.value});})}}))
+          React.createElement(CampoTributos,{form:iForm,setForm:setIForm,fondos:iFondos,ahora:Date.now()})
+        ),
+        React.createElement('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:8}},
+          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🔖 Embarque'),
+            React.createElement('input',{placeholder:'ej: CMI187',maxLength:80,value:typeof iForm.embarque==='string'?iForm.embarque:'',onChange:function(e){var v=e.target.value;setIForm(function(f){return Object.assign({},f,{embarque:v});});}}),
+            iForm.embarque&&iForm.embarqueAuto===true&&React.createElement('div',{style:{fontSize:9,color:'var(--text-dim)',marginTop:2}},'Lo infirió el sistema desde el correo; si lo escribís vos, queda fijado.')),
+          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧮 Operación del cálculo'),
+            React.createElement('input',{placeholder:'ej: MARITIMO',maxLength:200,value:typeof iForm.operacion==='string'?iForm.operacion:'',onChange:function(e){var v=e.target.value;setIForm(function(f){return Object.assign({},f,{operacion:v});});}}))
         ),
         React.createElement('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8}},
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'Vía'),
@@ -22811,7 +23268,18 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
         React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Solicitud hasta el martes 18:00 → comité el viernes → se entrega lunes o martes. Vale 90 días. Aéreo: antes de la salida. Marítimo: a mitad del viaje, no antes.'),
         React.createElement('textarea',{placeholder:'Observaciones...',value:iForm.notes,onChange:function(e){setIForm(function(f){return Object.assign({},f,{notes:e.target.value});})},style:{minHeight:60}})
       )
-    )
+    ),
+    iFicha&&(function(){
+      var _fi = imports.find(function(x){ return x && x.id===iFicha; });
+      if (!_fi) return null;
+      return React.createElement(Modal,{
+        title:'📄 Ficha del despacho',
+        onClose:function(){ setIFicha(null); },
+        footer:React.createElement(React.Fragment,null,
+          React.createElement('button',{className:'btn btn-primary',onClick:function(){ setIFicha(null); setIEdit(_fi); setIForm(Object.assign({},emptyForm,_fi)); setIModal(true); }},'✏️ Editar'),
+          React.createElement('button',{className:'btn btn-secondary',onClick:function(){ setIFicha(null); }},'Cerrar'))
+      }, React.createElement(DespachoFicha,{vm:window._despFichaVista(_fi,data,iFondos,Date.now())}));
+    })()
   );
 };
 

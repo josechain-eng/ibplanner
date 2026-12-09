@@ -22,7 +22,7 @@ const corte = (ini, fin) => {
 
 // ---- la compuerta (real) ----
 const win = {};
-for (const nombre of ['window._despFecha = function', 'window._despHoyMs = function', 'window._despRevisar = function',
+for (const nombre of ['window._despFecha = function', 'window._despHoyMs = function', 'window._despCanon = function', 'window._despRevisar = function',
   'window._despHash = function', 'window._despHechoId = function', 'window._despRecortar = function', 'window._despAplicar = function']) {
   new Function('window', corte(nombre, '\n};\n'))(win);
 }

@@ -18,7 +18,7 @@ const HTML = fs.readFileSync(path.join(import.meta.dirname, '..', 'LifeBusinessP
 const FIN = '\n};\n';
 const win = {};
 const FALTAN = [];
-for (const nombre of ['window._despFecha = function', 'window._despHoyMs = function', 'window._despHash = function', 'window._despHechoId = function', 'window._despRecortar = function', 'window._despRevisar = function', 'window._despValidar = function', 'window._despAplicar = function']) {
+for (const nombre of ['window._despFecha = function', 'window._despHoyMs = function', 'window._despCanon = function', 'window._despHash = function', 'window._despHechoId = function', 'window._despRecortar = function', 'window._despRevisar = function', 'window._despValidar = function', 'window._despAplicar = function']) {
   const k = HTML.indexOf(nombre);
   const e = k > 0 ? HTML.indexOf(FIN, k) : -1;
   if (k < 0 || e < k) { FALTAN.push(nombre); continue; }
