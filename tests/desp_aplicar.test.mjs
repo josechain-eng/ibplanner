@@ -1110,6 +1110,10 @@ test('forzar con un ref sin codigo tampoco reescribe la operacion', () => {
   const r = aplicar(BASE({ embarque: 'CMI999', operacion: 'vieja' }), [acc({}, { ref: 'CMI187 pagos', forzarEmbarque: true, operacion: 'nueva' })], HOY);
   assert.equal(imp0(r).operacion, 'vieja');
   assert.equal(emb(r), 'CMI999');
+  // el vinculo nunca se confirmo: la marca de inferido no baja
+  const r2 = aplicar(BASE({ embarque: 'CMI187', embarqueAuto: true }), [acc({}, { ref: 'CMI187 pagos', forzarEmbarque: true })], HOY);
+  assert.equal(imp0(r2).embarqueAuto, true);
+  assert.equal(r2.aplicadas.some(x => x.campo === 'embarqueAuto'), false);
 });
 
 test('bl: primer caracter 1 a 8 tambien entra', () => {
@@ -1121,4 +1125,16 @@ test('la clave de dedup no mezcla id y texto: (a, bc) y (ab, c) son dos citas', 
   assert.equal(r.despachoHechos.length, 2);
   const r2 = aplicar(BASE(), [acc({}, { ref: 'x', hechos: [hecho({ id: 'a', texto: 'bc' })] }), acc({}, { ref: 'xa', hechos: [hecho({ id: 'bc', texto: 'bc' })] })], HOY);
   assert.equal(r2.despachoHechos.length, 2);
+});
+
+test('confirmar el mismo vinculo queda en `aplicadas` (la tarjeta no puede perder la confirmacion)', () => {
+  const r = aplicar(BASE({ embarque: 'CMI187', embarqueAuto: true }), [acc({}, { forzarEmbarque: true })], HOY);
+  assert.deepEqual(r.aplicadas, [{ ref: 'CMI187', importId: 'imp_1', campo: 'embarqueAuto', de: true, a: false }]);
+  // ya confirmado: confirmar otra vez no es un cambio
+  const r2 = aplicar({ imports: r.imports, despachoHechos: [] }, [acc({}, { forzarEmbarque: true })], HOY);
+  assert.deepEqual(r2.aplicadas, []);
+  // una marca ausente (registro viejo) tambien pasa a confirmada y se registra
+  const r3 = aplicar(BASE({ embarque: 'CMI187' }), [acc({}, { forzarEmbarque: true })], HOY);
+  assert.equal(imp0(r3).embarqueAuto, false);
+  assert.equal(r3.aplicadas.length, 1);
 });

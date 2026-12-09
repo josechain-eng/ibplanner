@@ -2973,7 +2973,9 @@ window._despAplicar = function(data, acciones, hoy){
           var embViejo = nuevo.embarque || '';
           nuevo.embarque = code; nuevo.embarqueAuto = !forzar; puesto('embarque', embViejo, code);
         } else if (code && forzar) {
-          nuevo.embarqueAuto = false;   // una persona lo confirmo, aunque coincida con lo inferido
+          // una persona lo confirmo, aunque coincida con lo inferido. Se registra
+          // en `aplicadas`: si no, quien guarde segun aplicadas.length perderia la confirmacion.
+          if (nuevo.embarqueAuto !== false) { puesto('embarqueAuto', nuevo.embarqueAuto === undefined ? '' : nuevo.embarqueAuto, false); nuevo.embarqueAuto = false; }
         }
         var opOk = typeof a.operacion === 'string' && a.operacion.trim() && a.operacion.length <= 200;
         if (opOk && (!nuevo.operacion || (forzar && code && nuevo.operacion !== a.operacion))) {
