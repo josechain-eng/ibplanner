@@ -3201,12 +3201,22 @@ window._despVista = function(it, data, hoy){
   var r = it.forzar === true ? con : sin;
   var imp = null;
   if (it.importId) r.imports.forEach(function(x){ if (x && x.id === it.importId) imp = x; });
+  // El aviso de autorizacion previa ANTES de aplicar. `_impAutoriz` devuelve null si el estado
+  // no es PENDIENTE ni EN_TRÁNSITO, y desde que el correo propone `estado` un click puede
+  // APAGAR el aviso (del Home y del push) sin que nadie lo diga (9-dic-2026).
+  var impAntes = null;
+  if (it.importId && data && Array.isArray(data.imports))
+    data.imports.forEach(function(x){ if (x && x.id === it.importId) impAntes = x; });
+  var auAntes = impAntes ? _impAutoriz(impAntes, hoy) : null;
   var au = imp ? _impAutoriz(imp, hoy) : null;
+  var apaga = !!auAntes && !au;
   var puedeForzar = conF.aplicadas.length > sin.aplicadas.length;
   return {aplicadas:r.aplicadas, avisos:r.avisos, puedeForzar:puedeForzar,
     conflicto:puedeForzar && sin.avisos.some(function(a){ return a.campo === null; }),
     ya:r.aplicadas.length === 0 && r.avisos.length === 0,
-    consecuencia:au ? au.texto : '', nivel:au ? au.nivel : '', imp:imp};
+    consecuencia:apaga ? ('Con esto el aviso de autorización previa deja de mostrarse (el despacho pasa a ' + ((imp && imp.status) || 'otro estado') + ')')
+      : au ? au.texto : '',
+    nivel:apaga ? auAntes.nivel : (au ? au.nivel : ''), apagaAutoriz:apaga, imp:imp};
 };
 // Una sola llamada a la compuerta con lo tildado. Devuelve lo que hay que
 // escribir (patch) y si hay algo que escribir: `aplicadas` Y las lapidas, porque

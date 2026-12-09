@@ -306,7 +306,11 @@ test('el componente guarda con _despPatch sobre prev, y no solo la lista', () =>
 test('el flujo no depende de autorizacion ni autorizacionFecha', () => {
   const src = BLOQUE + corte('window._despItems = function', '\n};\n') + corte('window._despAccion = function', '\n};\n') +
     corte('window._despVista = function', '\n};\n') + corte('window._despGuardar = function', '\n};\n');
-  assert.ok(!/autorizacion/i.test(src), 'la tarjeta nombra la autorizacion como campo');
+  // Desde A2 (9-dic-2026) la tarjeta SI nombra la autorizacion previa en su texto: avisa
+  // cuando aplicar un `estado` apaga ese aviso. Lo que el flujo no puede hacer es LEER ni
+  // ESCRIBIR los campos `autorizacion` / `autorizacionFecha`, que es lo que esta prueba cuida.
+  for (const re of [/\.autorizacion\b/, /\.autorizacionFecha\b/, /['"]autorizacion(Fecha)?['"]/])
+    assert.ok(!re.test(src), 'la tarjeta toca el campo: ' + re);
   // sin esos campos en la respuesta, todo funciona y la consecuencia sale igual
   const d = datos();
   const it = win._despItems(res(hilo()), d, HOY);
@@ -1112,4 +1116,45 @@ test('_despAccion y _despItemId salen de la MISMA _despEscribe', () => {
     { ref: 'R', importId: undefined, operacion: undefined, campos: {}, hechos: [] });
   assert.deepEqual(win._despEscribe({ ref: 'R', importId: 'i', operacion: 'o', campos: { bultos: '4' }, hechos: [1] }),
     { ref: 'R', importId: 'i', operacion: 'o', campos: { bultos: '4' }, hechos: [1] });
+});
+
+// ---------- A2: aplicar un `estado` del correo no puede APAGAR el aviso en silencio ----------
+// `_impAutoriz` devuelve null si el estado no es PENDIENTE ni EN_TRÁNSITO. La guarda es vieja,
+// pero antes nada movia `status` solo; ahora un correo lo propone y se aplica con un click.
+test('si aplicar el estado apaga el aviso de autorizacion previa, la tarjeta lo DICE', () => {
+  const i0 = impBase({ etaArica: '2026-12-18' });     // maritimo, sin autorizacion pedida
+  const antes = _impAutoriz(i0, HOY);
+  assert.ok(antes && antes.urgencia === 'ya', 'el caso no discrimina: antes no hay aviso rojo');
+  assert.match(antes.texto, /SIN PEDIR/);
+  assert.equal(_impAutoriz(Object.assign({}, i0, { status: 'EN_ADUANA' }), HOY), null,
+    'el caso no discrimina: con EN_ADUANA el aviso tendria que desaparecer');
+
+  const d = datos({ imports: [i0] });
+  const h = hilo({ campos: { estado: 'EN_ADUANA' }, hechos: [] });
+  const v = win._despVista(win._despItems(res(h), d, HOY)[0], d, HOY);
+  assert.equal(v.imp.status, 'EN_ADUANA', 'el estado se aplica');
+  assert.ok(v.consecuencia, 'la consecuencia quedo vacia: el aviso se apaga en silencio');
+  assert.match(v.consecuencia, /autorizaci[oó]n previa deja de mostrarse/);
+  assert.ok(v.consecuencia.includes('EN_ADUANA'), 'no dice a que estado pasa: ' + v.consecuencia);
+  assert.equal(v.nivel, antes.nivel, 'el aviso que se pierde era rojo: la consecuencia conserva su nivel');
+
+  // y la tarjeta lo pinta
+  const t = textos(tarjeta(d, h));
+  assert.ok(t.some((x) => /autorizaci[oó]n previa deja de mostrarse/.test(x)), JSON.stringify(t));
+});
+
+test('A2 no inventa la consecuencia cuando el aviso no se apaga', () => {
+  // (a) el aviso sigue habiendo despues de aplicar -> gana el texto del aviso nuevo
+  const d = datos();
+  const v = win._despVista(win._despItems(res(hilo()), d, HOY)[0], d, HOY);
+  assert.equal(v.consecuencia, _impAutoriz(impBase({ etaArica: '2026-12-20' }), HOY).texto);
+  assert.ok(!/deja de mostrarse/.test(v.consecuencia));
+  // (b) ya estaba apagado antes (RECIBIDO): no hay nada que avisar
+  const dr = datos({ imports: [impBase({ status: 'RECIBIDO', etaArica: '2026-12-18' })] });
+  assert.equal(_impAutoriz(dr.imports[0], HOY), null);
+  const vr = win._despVista(win._despItems(res(hilo({ campos: { estado: 'EN_ADUANA' }, hechos: [] })), dr, HOY)[0], dr, HOY);
+  assert.ok(!/deja de mostrarse/.test(vr.consecuencia), vr.consecuencia);
+  // (c) sin despacho vinculado no hay consecuencia de ningun tipo
+  const vs = win._despVista(win._despItems(res(hilo({ vinculo: null, campos: {}, hechos: [{ msgId: 'm1', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }] })), d, HOY)[0], d, HOY);
+  assert.equal(vs.consecuencia, '');
 });
