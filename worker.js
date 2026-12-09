@@ -581,7 +581,9 @@ async function handleRequest(request, env) {
         if (!r.ok) return json({ error: 'Briefing respondio ' + r.status + (env.BRIEFING_SERVICE ? ' (binding)' : ' (http)'), emails: 0, byClient: [] }, 200);
         payload = await r.json();
       } catch (err) {
-        return json({ error: 'No pude leer el briefing: ' + err.message, emails: 0, byClient: [] }, 200);
+        // sin err.message: la URL del pedido lleva la clave del briefing, un TypeError de fetch
+        // en Workers suele incluirla, y este cuerpo sale al cliente con 200
+        return json({ error: 'No pude leer el briefing (' + (env.BRIEFING_SERVICE ? 'binding' : 'http') + ')', emails: 0, byClient: [] }, 200);
       }
       // Nombres canonicos de las franquicias, leidos de los datos del usuario,
       // para que el informe use SIEMPRE los mismos nombres que el resto del doc.
@@ -714,7 +716,8 @@ async function handleRequest(request, env) {
           eventos: Array.isArray(payload.eventos) ? payload.eventos : []
         }, 200);
       } catch (err) {
-        return json(Object.assign({ error: 'No pude leer el briefing: ' + err.message }, vacio), 200);
+        // sin err.message: la URL del pedido lleva la clave del briefing (ver /email-actions)
+        return json(Object.assign({ error: 'No pude leer el briefing (' + (env.BRIEFING_SERVICE ? 'binding' : 'http') + ')' }, vacio), 200);
       }
     }
 
@@ -747,7 +750,8 @@ async function handleRequest(request, env) {
         if (!r.ok) return json({ error: 'Briefing respondio ' + r.status + (env.BRIEFING_SERVICE ? ' (binding)' : ' (http)'), correos: 0, acciones: [] }, 200);
         payload = await r.json();
       } catch (err) {
-        return json({ error: 'No pude leer el briefing: ' + err.message, correos: 0, acciones: [] }, 200);
+        // sin err.message: la URL del pedido lleva la clave del briefing (ver /email-actions)
+        return json({ error: 'No pude leer el briefing (' + (env.BRIEFING_SERVICE ? 'binding' : 'http') + ')', correos: 0, acciones: [] }, 200);
       }
       const correos = Array.isArray(payload.correos) ? payload.correos.slice(0, 60) : [];
       if (!correos.length) {
@@ -1031,7 +1035,8 @@ async function handleRequest(request, env) {
         if (!r.ok) return falla('Briefing respondio ' + r.status + (env.BRIEFING_SERVICE ? ' (binding)' : ' (http)'));
         payload = (await r.json()) || {};
       } catch (err) {
-        return falla('No pude leer el briefing: ' + err.message);
+        // sin err.message: la URL del pedido lleva la clave del briefing (ver /email-actions)
+        return falla('No pude leer el briefing (' + (env.BRIEFING_SERVICE ? 'binding' : 'http') + ')');
       }
       const cutoff = Date.now() - days * 86400000;
       const todos = Array.isArray(payload.emails) ? payload.emails : (Array.isArray(payload.correos) ? payload.correos : []);
@@ -1149,7 +1154,7 @@ async function handleRequest(request, env) {
       // el asistente "no hace nada" y no hay forma de saber por que. La clave
       // ausente ya se contempla arriba; esto cubre el resto (sin credito,
       // limite de uso, pedido rechazado, red caida).
-      if (!content) return json({ content: '', error: 'La IA no respondio: ' + (diagChat.motivo || 'motivo desconocido') });
+      if (!content) return json({ content: '', error: 'La IA no respondio: ' + (diagChat.motivo || 'motivo desconocido') + (diagChat.cuerpoApi ? ' ' + diagChat.cuerpoApi : '') });
       return json({ content });
     }
 
@@ -2662,8 +2667,15 @@ async function _despachoUpdates(env, url) {
   return salida;
 }
 
+// `diag` sale con dos campos y NO son lo mismo:
+//  - `motivo`: el status y nada mas. Es lo que /despacho-updates pone en `descartes[]`, y eso
+//    se PINTA en la tarjeta del Home. El cuerpo de un error de la API puede traer de vuelta lo
+//    que se le mando, y a ese endpoint se le manda el corpus del correo (9-dic-2026).
+//  - `cuerpoApi`: el cuerpo recortado de la respuesta. Lo lee SOLO /chat, donde el motivo real
+//    ("credit balance is too low", 14-oct-2026) es lo unico que explica por que el asistente se
+//    queda mudo, y donde lo que viajo es lo que la persona escribio, no el correo.
 async function callClaude(env, messages, system, maxTokens, diag) {
-  const apunta = function(motivo) { if (diag) diag.motivo = motivo; return ''; };
+  const apunta = function(motivo, cuerpo) { if (diag) { diag.motivo = motivo; if (cuerpo) diag.cuerpoApi = cuerpo; } return ''; };
   const apiKey = env.ANTHROPIC_API_KEY;
   if (!apiKey) return apunta('falta el secreto ANTHROPIC_API_KEY en el worker');
   try {
@@ -2675,7 +2687,7 @@ async function callClaude(env, messages, system, maxTokens, diag) {
     if (!res.ok) {
       let detalle = '';
       try { detalle = (await res.text()).slice(0, 300); } catch (e2) { detalle = ''; }
-      return apunta('la API respondio ' + res.status + ' ' + detalle);
+      return apunta('la API respondio ' + res.status, detalle);
     }
     const data = await res.json();
     const textBlock = Array.isArray(data.content) ? data.content.find(function(b){ return b && b.type === 'text'; }) : null;

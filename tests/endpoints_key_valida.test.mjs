@@ -98,3 +98,39 @@ for (const [ruta, forma] of CASOS) {
     });
   });
 }
+
+// ---------------------------------------------------------------------------
+// A7 (regla dura de seguridad): ningun err.message de un fetch al briefing sale al cliente
+// ---------------------------------------------------------------------------
+// Los cuatro `'No pude leer el briefing: ' + err.message` envolvian un fetch cuya URL lleva
+// `?key=<BRIEFING_KEY>`. Un TypeError de fetch en Workers suele incluir la URL, y el cuerpo
+// sale al cliente con 200. El endpoint nuevo (/despacho-updates) ya lo evitaba a proposito.
+// MARCA no es ningun secreto: es un marcador de prueba que imita lo que arrastraria la URL.
+const MARCA = 'ESTO-NO-DEBE-SALIR-NUNCA';
+
+function entornoQueLanza() {
+  const env = entorno();
+  env.BRIEFING_SERVICE = { fetch: async (req) => { throw new TypeError('fetch failed: ' + req.url + '?key=' + MARCA); } };
+  return env;
+}
+
+for (const ruta of ['/email-actions', '/meeting-proposals', '/campaign-actions', '/task-proposals']) {
+  test('A7: ' + ruta + ' no devuelve el err.message del fetch al briefing', async () => {
+    const env = entornoQueLanza();
+    await con(async () => {
+      const r = await (await cargar()).fetch(new Request('https://x' + ruta + '?key=lbp_x'), env);
+      assert.equal(r.status, 200, 'toda respuesta sigue siendo 200');
+      const cuerpo = await r.text();
+      assert.ok(!cuerpo.includes(MARCA), ruta + ' filtra el mensaje del error: ' + cuerpo);
+      assert.ok(!/fetch failed/.test(cuerpo), ruta + ' filtra el mensaje del error: ' + cuerpo);
+      const b = JSON.parse(cuerpo);
+      assert.ok(b.error, ruta + ' se queda sin decir que fallo: ' + cuerpo);
+      assert.match(b.error, /briefing/i, 'el mensaje fijo tiene que seguir diciendo QUE fallo');
+    });
+  });
+}
+
+test('A7: en el fuente, ningun mensaje del briefing concatena err.message', () => {
+  const malos = [...SRC.matchAll(/No pude leer el briefing[^\n]*/g)].map((m) => m[0]).filter((l) => /err\.message|e\.message/.test(l));
+  assert.deepEqual(malos, [], 'siguen concatenando el mensaje del error');
+});

@@ -741,3 +741,40 @@ test('CONTRATO: las claves de campo que /despacho-updates puede emitir son exact
   assert.deepEqual(emitidas.filter(k => !ocho.includes(k)), [], MOTIVO);
   assert.ok(!emitidas.includes('autorizacionFecha') && !emitidas.includes('autorizacion'), MOTIVO);
 });
+
+// ---------------------------------------------------------------------------
+// A7: el cuerpo de la respuesta de la API no llega al cliente en descartes[]
+// ---------------------------------------------------------------------------
+test('A7: cuando la API responde con error, el descarte dice el status y NADA del cuerpo', async () => {
+  // callClaude devolvia 'la API respondio <status> <cuerpo recortado a 300>' y ese texto se
+  // pinta en la tarjeta. El cuerpo de un 4xx de la API puede traer lo que se le mando.
+  // MARCA no es ningun secreto: imita lo que podria venir en ese cuerpo.
+  const MARCA = 'ESTO-NO-DEBE-SALIR-NUNCA';
+  const env = entorno({ hilos: [hilo('CMI187')] });
+  const fetchOrig = globalThis.fetch;
+  globalThis.fetch = async (u) => {
+    assert.match(String(u), /api\.anthropic\.com/);
+    return new Response(JSON.stringify({ error: { message: MARCA } }), { status: 400 });
+  };
+  try {
+    const b = await llamar(env);
+    const cuerpo = JSON.stringify(b);
+    assert.ok(!cuerpo.includes(MARCA), 'el cuerpo de la API llega al cliente: ' + cuerpo);
+    assert.ok(b.error, 'tiene que seguir diciendo que fallo: ' + cuerpo);
+    assert.match(cuerpo, /400/, 'el status si se dice, es lo util para diagnosticar: ' + cuerpo);
+  } finally { globalThis.fetch = fetchOrig; }
+});
+
+test('A7: en el fuente, el cuerpo de la API va a `cuerpoApi`, nunca a `motivo`', () => {
+  // `motivo` es lo que /despacho-updates pinta en descartes[]; `cuerpoApi` lo lee solo /chat,
+  // que ya mostraba el motivo real de la API a proposito (tests/chat_diagnostico.test.mjs).
+  const i = SRC.indexOf('async function callClaude(');
+  assert.ok(i > 0);
+  const fn = SRC.slice(i, SRC.indexOf('\n}\n', i));
+  assert.match(fn, /apunta\('la API respondio ' \+ res\.status, detalle\)/, 'el status va en motivo y el cuerpo aparte');
+  for (const m of fn.matchAll(/apunta\(([^;]*?)\)/g))
+    assert.ok(!/\bdetalle\b/.test(m[1].split(',')[0]), 'el cuerpo se cuela en el motivo: ' + m[1]);
+  // y el unico que lo lee es /chat
+  const lectores = [...new Set([...SRC.matchAll(/(\w+)\.cuerpoApi/g)].map((m) => m[1]))];
+  assert.deepEqual(lectores.sort(), ['diag', 'diagChat'], 'alguien mas lee el cuerpo de la API: ' + lectores);
+});
