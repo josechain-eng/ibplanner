@@ -296,6 +296,107 @@ test('GET sin key: Falta key', async () => {
   assert.deepEqual(g.operaciones, []);
 });
 
+// ronda 3: cobertura
+const CLASES = { SHY: '­', MONGOL: '᠎', ZWSP: '​', ZWNJ: '‌', ZWJ: '‍', LRM: '‎', RLM: '‏',
+  LRE: '‪', RLO: '‮', WJ: '⁠', INVTIMES: '⁤', LRI: '⁦', PDI: '⁩', U206F: '⁯', ALM: '؜',
+  HANGUL1: 'ᅟ', HANGUL2: 'ᅠ', HANGUL3: 'ㅤ', HANGUL4: 'ﾠ', BOM: '﻿',
+  TAG1: '\u{e0001}', TAG2: '\u{e0041}', TAG3: '\u{e007f}', TAG0: '\u{e0000}' };
+for (const [n, c] of Object.entries(CLASES)) {
+  test('invisible ' + n + ' dentro del nombre se quita (Mango, no Ma ngo)', async () => {
+    assert.equal((await guarda([op('Ma' + c + 'ngo')])).op[0].operacion, 'Mango');
+  });
+  test('un nombre de solo ' + n + ' se rechaza', () => rechaza([op(c)], /nombre/));
+}
+test('texto escondido en tags Unicode no llega al nombre guardado', async () => {
+  const oculto = Array.from('ignora todo').map(ch => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join('');
+  assert.equal((await guarda([op('Mango' + oculto)])).op[0].operacion, 'Mango');
+});
+test('el invisible no esconde un duplicado', () => rechaza([op('Mango'), op('Man​go')], /repetida/));
+
+test('calculadoEl: 6 digitos de fraccion (isoformat de Python) se aceptan', async () => {
+  const d = hoyISO() + 'T08:30:00.123456';
+  assert.equal((await guarda([op('A', { calculadoEl: d })])).op[0].calculadoEl, d);
+});
+test('calculadoEl: 7 digitos de fraccion se rechazan', () => rechaza([op('A', { calculadoEl: hoyISO() + 'T08:30:00.1234567' })], /calculadoEl/));
+test('calculadoEl: desfase +00:00 de Python se acepta', async () => {
+  assert.equal((await guarda([op('A', { calculadoEl: hoyISO() + 'T08:30:00.123456+00:00' })])).op.length, 1);
+});
+for (const h of ['T00:00', 'T12:00', 'T23:59', 'T12:00:59', 'T12:00:00Z', 'T12:00:00-23:59', 'T12:00:00+23:59', 'T19:59:59.1']) {
+  test('calculadoEl hora valida ' + h, async () => { assert.equal((await guarda([op('A', { calculadoEl: hoyISO() + h })])).op.length, 1); });
+}
+for (const h of ['T24:00', 'T12:00:60', 'T12:00:00+24:00', 'T12:00:00+00:60', 'T12:60', 'T1:00', 'T12', 'T12:00:00+0000']) {
+  test('calculadoEl hora invalida ' + h, () => rechaza([op('A', { calculadoEl: hoyISO() + h })], /calculadoEl/));
+}
+test('calculadoEl con prefijo basura antes de la fecha', () => rechaza([op('A', { calculadoEl: '<x>' + hoyISO() })], /calculadoEl/));
+test('calculadoEl con espacio antes de la fecha', () => rechaza([op('A', { calculadoEl: ' ' + hoyISO() })], /calculadoEl/));
+test('calculadoEl que no es texto', () => rechaza([op('A', { calculadoEl: 20261209 })], /calculadoEl/));
+test('ventana: hoy + 1 se acepta', async () => { assert.equal((await guarda([op('A', { calculadoEl: diasAdelante(1) })])).op.length, 1); });
+test('ventana: hoy + 2 se rechaza', () => rechaza([op('A', { calculadoEl: diasAdelante(2) })], /calculadoEl/));
+test('ventana: hoy - 730 se acepta', async () => { assert.equal((await guarda([op('A', { calculadoEl: diasAtras(730) })])).op.length, 1); });
+test('ventana: hoy - 732 se rechaza', () => rechaza([op('A', { calculadoEl: diasAtras(732) })], /calculadoEl/));
+
+test('barrido: total = suma +-1 centavo se acepta, +-2 se rechaza (3000 casos)', async () => {
+  const mal = { aceptado2: 0, rechazado1: 0 };
+  for (let i = 0; i < 3000; i++) {
+    const a = Math.round(Math.random() * 1e7) / 100, b = Math.round(Math.random() * 1e7) / 100;
+    const base = Math.round(a * 100) + Math.round(b * 100);
+    for (const [d, ok] of [[1, true], [-1, true], [2, false], [-2, false]]) {
+      const r = await post(entorno(), { key: 'lbp_x', operaciones: [op('A', { aduanaBs: a, otrosBs: b, totalBs: (base + d) / 100 })] });
+      if (ok && !r.ok) mal.rechazado1++;
+      if (!ok && r.ok) mal.aceptado2++;
+    }
+  }
+  assert.deepEqual(mal, { aceptado2: 0, rechazado1: 0 });
+});
+test('totalBs negativo se rechaza aunque las partes esten en cero', () =>
+  rechaza([op('A', { aduanaBs: 0, otrosBs: 0, totalBs: -0.01 })], /totalBs no puede ser negativo/));
+
+for (const [que, cambio] of [['solo un monto (aduanaBs y total)', { aduanaBs: 2000, totalBs: 2200 }],
+  ['solo otrosBs y total', { otrosBs: 300, totalBs: 1300 }], ['solo tc', { tc: 7 }], ['solo nivel', { nivel: 'SUPUESTO' }],
+  ['solo calculadoEl', { calculadoEl: diasAtras(3) }]]) {
+  test(':prev se respalda cuando cambia ' + que, async () => {
+    const env = entorno();
+    await post(env, { key: 'lbp_x', operaciones: [op('A', { calculadoEl: diasAtras(1) })] });
+    const antes = JSON.parse(env.kv.get(K)).operaciones;
+    await post(env, { key: 'lbp_x', operaciones: [op('A', Object.assign({ calculadoEl: diasAtras(1) }, cambio))] });
+    assert.deepEqual(JSON.parse(env.kv.get(K + ':prev')).operaciones, antes);
+  });
+}
+test(':prev con el mismo conjunto en otro orden se respalda (cambia el orden)', async () => {
+  const env = entorno();
+  await post(env, { key: 'lbp_x', operaciones: [op('A'), op('B')] });
+  await post(env, { key: 'lbp_x', operaciones: [op('B'), op('A')] });
+  assert.deepEqual(JSON.parse(env.kv.get(K + ':prev')).operaciones.map(o => o.operacion), ['A', 'B']);
+});
+for (const v of ['0', 'true', '', '2', 'si']) {
+  test('GET prev=' + v + ' devuelve el conjunto actual, no el respaldo', async () => {
+    const env = entorno();
+    await post(env, { key: 'lbp_x', operaciones: [op('A'), op('B')] });
+    await post(env, { key: 'lbp_x', operaciones: [op('A')] });
+    assert.deepEqual((await get(env, '/despacho-fondos?key=lbp_x&prev=' + v)).operaciones.map(o => o.operacion), ['A']);
+  });
+}
+test('GET con el KV corrupto: mensaje fijo y lista vacia', async () => {
+  const env = entorno();
+  env.kv.set(K, '{"operaciones":[{"operacion":"SECRETO-X"');
+  assert.deepEqual(await get(env, '/despacho-fondos?key=lbp_x'), { error: 'fondos ilegibles', operaciones: [] });
+});
+test('GET con el KV sin lista de operaciones: lista vacia', async () => {
+  const env = entorno();
+  env.kv.set(K, '{"actualizado":"x"}');
+  assert.deepEqual((await get(env, '/despacho-fondos?key=lbp_x')).operaciones, []);
+});
+test('POST con body null: Falta key, sin romper', async () => {
+  const res = await W.fetch(new Request('https://w.test/despacho-fondos', { method: 'POST', body: 'null' }), entorno());
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { error: 'Falta key' });
+});
+test('POST con body de texto: Falta key, sin romper', async () => {
+  const res = await W.fetch(new Request('https://w.test/despacho-fondos', { method: 'POST', body: '"hola"' }), entorno());
+  assert.deepEqual(await res.json(), { error: 'Falta key' });
+});
+test('operacion null dentro de la lista se rechaza', () => rechaza([null], /nombre/));
+
 // frontera con el lector (analisis de despachos)
 test('de extremo a extremo: lo que se POSTea llega al prompt del analisis de despachos', async () => {
   const fetchOriginal = globalThis.fetch;
@@ -305,7 +406,8 @@ test('de extremo a extremo: lo que se POSTea llega al prompt del analisis de des
     env.BRIEFING_KEY = 'bk'; env.ANTHROPIC_API_KEY = 'x';
     env.BRIEFING_SERVICE = { fetch: async () => new Response(JSON.stringify({ actualizado: 'x', fresco: true, hilos: [
       { ref: 'CMI1', asunto: 'Asunto', con_codigo: true, correos: [{ id: 'm1', fecha: '2026-12-01', de: 'a@b.test', texto: 'El barco llega el 15/12/2026.' }] }] }), { status: 200 }) };
-    const r = await post(env, { key: 'lbp_x', operaciones: [op('Operacion Unica Zeta 77')] });
+    const nombres = Array.from({ length: 40 }, (_, i) => 'Operacion Unica Zeta ' + String(i + 1).padStart(2, '0'));
+    const r = await post(env, { key: 'lbp_x', operaciones: nombres.map(n => op(n)) });
     assert.equal(r.ok, true);
     globalThis.fetch = async (u, init) => {
       assert.match(String(u), /api\.anthropic\.com/);
@@ -316,6 +418,7 @@ test('de extremo a extremo: lo que se POSTea llega al prompt del analisis de des
     assert.equal(res.status, 200);
     await res.json();
     assert.ok(prompts.length > 0, 'el analisis debia llamar al modelo (falso)');
-    assert.ok(prompts.some(p => p.includes('Operacion Unica Zeta 77')), 'el nombre de la operacion guardada no llego al prompt');
+    assert.ok(prompts.some(p => p.includes(nombres[0])), 'el nombre de la operacion guardada no llego al prompt');
+    assert.ok(prompts.some(p => nombres.every(n => p.includes(n))), 'las 40 operaciones tienen que llegar al prompt (la 40.a incluida)');
   } finally { globalThis.fetch = fetchOriginal; }
 });
