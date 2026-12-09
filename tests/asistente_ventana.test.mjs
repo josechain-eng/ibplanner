@@ -538,9 +538,11 @@ test('el bloque "al dia" ni siquiera consulta _lbpAlertas', () => {
     _lbpAsisUrg: win._lbpAsisUrg,
     _lbpAlertas: function () { consultada++; return alertasCrudas; },
   };
-  const cabeza = new Function('window', 'fr', 'data', '_ahora',
+  // `hFondos` es el tercer argumento de _lbpAlertas desde el 9-dic-2026 (los fondos
+  // calculados que lee el Home): tiene que entrar al cierre o la cabeza no corre.
+  const cabeza = new Function('window', 'fr', 'data', '_ahora', 'hFondos',
     'var filas=' + m[1] + '\nreturn {filas:filas, alDia:_alDia};');
-  const correr = (fr) => { consultada = 0; return { r: cabeza(ventanilla, fr, {}, AHORA), consultada }; };
+  const correr = (fr) => { consultada = 0; return { r: cabeza(ventanilla, fr, {}, AHORA, null), consultada }; };
 
   const conItems = correr({ deHoy: true, items: [ITEM(), ITEM({ id: 'b' })] });
   assert.equal(conItems.r.filas.length, 2);
@@ -609,7 +611,10 @@ test('_lbpAlertas no cambio', () => {
   // importacion (tests/autorizacion_previa.test.mjs). Hash nuevo puesto a mano.
   // 9-dic-2026 (ficha de despacho, ronda 4): el monto de tributos de la linea de aduana usa el formateador unico
   // window._despBs (centavos si los hay, sin toLocaleString). Hash nuevo puesto a mano.
-  assert.equal(sha, '0b8d11ab349701f0bb635002598cafc8a2c334f0ea534ac9a8fdaec2e908043c',
+  // 9-dic-2026 (ola final, A1): cambio a proposito. La linea de aduana muestra el fondo CALCULADO
+  // cuando existe (_despTributos), no la cifra escrita a mano, y la funcion recibe `fondos` como
+  // tercer argumento. Lo fija tests/alertas.test.mjs. Hash nuevo puesto a mano.
+  assert.equal(sha, '729aa07e2264f92e31ed05a7831cc9e1d93a3d54d4f32daad9c7e98daca10b9c',
     'window._lbpAlertas tiene que quedar intacta en esta tarea');
 });
 

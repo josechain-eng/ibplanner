@@ -24,10 +24,17 @@ function declarada(nombre) {
 }
 const i = html.indexOf('window._lbpAlertas = function');
 assert.ok(i > 0, 'no encuentro window._lbpAlertas');
+function enWindow(nombre) {
+  const j = html.indexOf('window.' + nombre + ' = function');
+  assert.ok(j > 0, 'no encuentro window.' + nombre);
+  return cuerpo(j) + ';';
+}
+// _lbpAlertas usa los fondos calculados por el mismo camino que la ficha (_despTributos):
+// si hay fondo para la operacion manda ese, si no el escrito a mano.
 const win = new Function(
   'var window = {};\n' +
   ['_impNum', '_impDiasLimite', '_impLimiteTexto', '_impAutoriz', '_impHoy'].map(declarada).join('\n') + '\n' +
-  cuerpo(html.indexOf('window._despBs = function')) + ';\n' +
+  ['_despBs', '_despFecha', '_despClaveOp', '_despFondoDe', '_despFondoVista', '_despTributos'].map(enWindow).join('\n') + '\n' +
   cuerpo(i) + ';\nreturn window;')();
 
 // ── Ayudantes: hora local siempre (nunca toISOString) ──
@@ -117,4 +124,52 @@ test('la linea de aduana muestra los tributos con el formateador unico: centavos
     assert.ok(msg('14.341').endsWith(' · Bs 14.341'), msg('14.341'));
     assert.ok(msg('0,44').endsWith(' · Bs 0,44'), msg('0,44'));
   } finally { Number.prototype.toLocaleString = orig; }
+});
+
+// ── A1: la linea de aduana muestra el fondo CALCULADO cuando existe ──
+// Medido: 13 de los 21 despachos de Pepe tienen `tributos` vacio, asi que el aviso
+// no decia ningun monto mientras la ficha ya sabia que eran Bs 412.000.
+const fondos = (ops) => ({ estado: 'ok', operaciones: ops, actualizado: null, error: '' });
+const impOp = (o) => ({ id: 'i1', clientId: 'x', season: 'PF27', limiteAduana: localFecha(ahora + DIA),
+  operacion: (o || {}).operacion, tributos: (o || {}).tributos });
+const lineaAduana = (imp, f) => win._lbpAlertas({ imports: [imp] }, ahora, f)
+  .filter((a) => /^aduana_/.test(a.id))[0].msg;
+
+test('la linea de aduana usa el fondo CALCULADO de la operacion, no lo escrito a mano', () => {
+  const f = fondos([{ operacion: 'CMI187', totalBs: 412000, aduanaBs: 380000, otrosBs: 32000, nivel: 'FIRME', calculadoEl: '2026-11-20' }]);
+  // el caso real: tributos VACIO y fondo publicado -> el aviso tiene que decir la cifra
+  assert.ok(lineaAduana(impOp({ operacion: 'CMI187', tributos: '' }), f).endsWith(' \u00b7 Bs 412.000'),
+    lineaAduana(impOp({ operacion: 'CMI187', tributos: '' }), f));
+  // y si hay las dos, manda el calculo
+  assert.ok(lineaAduana(impOp({ operacion: 'CMI187', tributos: '999' }), f).endsWith(' \u00b7 Bs 412.000'),
+    lineaAduana(impOp({ operacion: 'CMI187', tributos: '999' }), f));
+  // el cruce es por el NOMBRE de la operacion: otra operacion no presta su fondo
+  assert.ok(lineaAduana(impOp({ operacion: 'CMI999', tributos: '999' }), f).endsWith(' \u00b7 Bs 999'));
+});
+
+test('sin fondo calculado manda lo escrito a mano, y sin ninguno de los dos no se inventa un monto', () => {
+  const f = fondos([]);
+  assert.ok(lineaAduana(impOp({ operacion: 'CMI187', tributos: '14.341' }), f).endsWith(' \u00b7 Bs 14.341'));
+  [undefined, '', 0, 'nada'].forEach((t) => {
+    assert.ok(!/Bs/.test(lineaAduana(impOp({ operacion: 'CMI187', tributos: t }), f)),
+      'con tributos ' + JSON.stringify(t) + ' y sin fondo no va ningun Bs');
+    assert.ok(!/Bs/.test(lineaAduana(impOp({ operacion: 'CMI187', tributos: t }), null)),
+      'sin fondos leidos tampoco');
+  });
+  // un fondo con total 0 tampoco escribe un "Bs 0"
+  assert.ok(!/Bs/.test(lineaAduana(impOp({ operacion: 'CMI187', tributos: '' }),
+    fondos([{ operacion: 'CMI187', totalBs: 0, nivel: 'FIRME' }]))));
+});
+
+test('el Home le pasa los fondos a _lbpAlertas en sus DOS llamadores (lista corta y modal)', () => {
+  // Las tres superficies tienen que enterarse del calculo; si el Home no lee los fondos,
+  // la funcion pura los recibe como undefined y el arreglo no sirve de nada.
+  const llamadas = [...html.matchAll(/window\._lbpAlertas\(([^)]*)\)/g)].map((m) => m[1]);
+  assert.ok(llamadas.length >= 2, 'esperaba los dos llamadores del Home: ' + llamadas.length);
+  for (const a of llamadas)
+    assert.equal(a.split(',').length, 3, 'un llamador sin fondos: _lbpAlertas(' + a + ')');
+  // y el Home los lee por el mismo camino que la pantalla de Despachos
+  const home = html.slice(html.indexOf('var HomeScreen = function HomeScreen('));
+  assert.match(home.slice(0, home.indexOf('window._lbpAlertas(')), /_despFondosTraer/,
+    'el Home no pide los fondos antes de usarlos');
 });

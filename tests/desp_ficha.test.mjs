@@ -32,7 +32,7 @@ const win = {};
 const FUNCIONES = ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar',
   '_despAplicar', '_despEscribe', '_despItemId', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch', '_tpFiltrar',
   '_despClaveEmb', '_despClaveOp', '_despBs', '_despMarcaDe', '_despFondosNorm', '_despFondosTraer', '_despFondoDe', '_despFondoVista', '_despTributos', '_despTributosMarcas',
-  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular', '_despPantalla'];
+  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular', '_despPantalla', '_despLineaIA'];
 for (const n of FUNCIONES) {
   new Function('window', '_impAutoriz', '_impHoy', '_impNum', '_impDiasLimite', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy, _impNum, _impDiasLimite);
 }
@@ -889,4 +889,33 @@ test('ImportsScreen esta conectada a las funciones de la ficha (lectura del fuen
   }
   assert.ok(!/byBrand\[brand\]\.tributos\s*\+=\s*_impNum\(imp\.tributos\)/.test(IMPORTS), 'el KPI ya no suma a mano a ciegas');
   assert.ok(!/dangerouslySetInnerHTML/.test(IMPORTS));
+});
+
+// ---------------------------------------------------------------------------
+// A1: el contexto del informe ejecutivo de la IA tambien usa el calculo
+// ---------------------------------------------------------------------------
+test('el contexto que se le manda a la IA cita el tributo CALCULADO, no la cifra muerta de a mano', () => {
+  const i = imp({ tributos: '999', limiteAduana: '2026-12-28' });
+  const conF = win._despLineaIA(i, clients, fondos(), AHORA);
+  assert.ok(conF.includes('Tributos Bs:12500'), 'falta el calculo: ' + conF);
+  assert.ok(!conF.includes('999'), 'sigue citando lo escrito a mano: ' + conF);
+  assert.ok(conF.includes('calculado'), 'no dice que el numero es calculado: ' + conF);
+  // sin fondo publicado manda lo escrito a mano, tal cual
+  const sinF = win._despLineaIA(i, clients, sinFondos(), AHORA);
+  assert.ok(sinF.includes('Tributos Bs:999'), sinF);
+  assert.ok(!sinF.includes('calculado'), sinF);
+  // sin ninguno de los dos no se inventa una linea de monto
+  assert.ok(!/Tributos/.test(win._despLineaIA(imp({ tributos: '' }), clients, sinFondos(), AHORA)));
+  // el resto del contexto sigue estando (es lo que la IA ya usaba)
+  for (const t of ['Boss', 'FA26', 'EN_TRÁNSITO', '2026-11-20', 'ETA Arica:2026-12-20', 'LIMITE EN ADUANA:2026-12-28'])
+    assert.ok(conF.includes(t), 'falta ' + t + ' en: ' + conF);
+  // y no se cae con basura
+  assert.equal(typeof win._despLineaIA(null, null, null, AHORA), 'string');
+});
+
+test('ImportsScreen arma el contexto de la IA con _despLineaIA y no con imp.tributos', () => {
+  const src = corte('var ImportsScreen = function ImportsScreen(', '\n};\n');
+  const ctx = src.slice(src.indexOf('DESPACHOS REGISTRADOS EN SISTEMA'), src.indexOf('var systemPrompt'));
+  assert.ok(ctx.includes('_despLineaIA'), 'el contexto no pasa por la funcion pura');
+  assert.ok(!ctx.includes('imp.tributos'), 'el contexto sigue leyendo imp.tributos a mano');
 });

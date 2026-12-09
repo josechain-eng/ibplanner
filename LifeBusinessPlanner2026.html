@@ -205,7 +205,11 @@
   // Unico cambio de comportamiento respecto al JSX original: el limite de la
   // regla 1b sube de 14 a 60 dias. `data` puede venir incompleto (dispositivo
   // nuevo antes de su primer pull): cada lista se protege con || [].
-  window._lbpAlertas = function(data, nowMs) {
+  // `fondos` (9-dic-2026): lo que devolvio /despacho-fondos. Si hay fondo calculado para la
+  // operacion del despacho manda ese --la ficha y el KPI ya lo usan--; si no, el escrito a
+  // mano; si no hay ninguno, no se escribe ningun monto. Sin fondos leidos (null) queda lo
+  // de a mano, igual que antes.
+  window._lbpAlertas = function(data, nowMs, fondos) {
     data = data || {};
     var now = nowMs;
     var alerts = [];
@@ -276,7 +280,7 @@
       if(d===null||d>7)return;
       var ci=(data.clients||[]).find(function(x){return x.id===imp.clientId;});
       var marca=ci?(ci.businessName||ci.name):'Sin asignar';
-      var trib=_impNum(imp.tributos);
+      var trib=window._despTributos?window._despTributos(imp,fondos,now).bs:_impNum(imp.tributos);
       _adu.push({id:'aduana_'+imp.id,icon:d<0?'🛑':'🏛',color:d<=0?'#ef4444':'#FF9800',
         msg:marca+' '+(imp.season||'despacho')+' — aduana '+_impLimiteTexto(d)+(trib?' · Bs '+window._despBs(trib):''),
         route:'imports',_d:d});
@@ -3479,6 +3483,24 @@ window._despFichaForm = function(form, previo){
   if (antes && antes === window._despClaveEmb(emb)) { if (typeof p.embarqueAuto === 'boolean') out.embarqueAuto = p.embarqueAuto; }
   else out.embarqueAuto = false;
   return out;
+};
+// La linea de contexto de UN despacho para el informe ejecutivo de la IA. Los tributos salen del
+// MISMO lugar que la ficha y el KPI (_despTributos): con fondo publicado manda el calculo y se
+// dice que es calculado, asi el informe deja de citar la cifra muerta escrita a mano (9-dic-2026).
+window._despLineaIA = function(imp, clients, fondos, ahoraMs){
+  var i = (imp && typeof imp === 'object' && !Array.isArray(imp)) ? imp : {};
+  var ahora = (typeof ahoraMs === 'number' && isFinite(ahoraMs)) ? ahoraMs : Date.now();
+  var tr = window._despTributos(i, fondos, ahora);
+  var trTxt = tr.bs > 0 ? ' | Tributos Bs:' + tr.bs + (tr.origen === 'calculado' ? ' (calculado' + (tr.fondo.supuesto ? ' · SUPUESTO' : '') + ')' : '') : '';
+  var au = null;
+  try { au = _impAutoriz(i, _impHoy(ahora)); } catch (e) { au = null; }
+  return '- ' + window._despMarcaDe(clients, i) + ' | Temporada:' + i.season + ' | ' + i.items + ' prendas | $' + (i.amount || 0)
+    + ' USD | Estado:' + i.status + ' | Despacho:' + i.dateDispatch
+    + (i.etaArica ? ' | ETA Arica:' + i.etaArica : '') + (i.etaAduana ? ' | ETA Aduana:' + i.etaAduana : '')
+    + (i.etaStorage ? ' | ETA Almacen:' + i.etaStorage : '') + (i.limiteAduana ? ' | LIMITE EN ADUANA:' + i.limiteAduana : '')
+    + trTxt + (i.bultos ? ' | Bultos:' + i.bultos : '') + (i.received ? ' | Recibido:' + i.received : '')
+    + (au ? ' | Autorizacion previa' + (i.via ? ' (' + i.via + ')' : '') + ': ' + au.texto : '')
+    + (i.notes ? ' | Obs:' + i.notes : '');
 };
 // El CSV de Despachos. Una coma o un salto de linea escritos a mano no corren las columnas.
 window._despCsv = function(lista, clients, fondos, ahoraMs){
@@ -7049,6 +7071,16 @@ var HomeScreen = function HomeScreen(_ref14) {
   var _swipe = useRef({ x: null, y: null, did: false });
   var _brfA=useState(null),_brfB=_slicedToArray(_brfA,2),brfData=_brfB[0],setBrfData=_brfB[1];
   var _asisA=useState(null),_asisB=_slicedToArray(_asisA,2),asisEntrada=_asisB[0],setAsisEntrada=_asisB[1];
+  // Los fondos calculados que publica la Mac. Las alertas de aduana del Home muestran el
+  // monto CALCULADO cuando existe (13 de 21 despachos tienen `tributos` vacio), igual que
+  // la ficha y el KPI. Se leen una vez; si el servidor no contesta, queda lo de a mano.
+  var _hFon=useState({estado:'cargando',operaciones:[],actualizado:null,error:''}),_hFon2=_slicedToArray(_hFon,2),hFondos=_hFon2[0],setHFondos=_hFon2[1];
+  useEffect(function(){
+    var vivo=true;
+    window._despFondosTraer(function(u){return fetch(u);},window.LBP_WORKER_URL,localStorage.getItem('lbp_sync_key')||'')
+      .then(function(r){ if(vivo)setHFondos(r); });
+    return function(){ vivo=false; };
+  },[]);
   var _brfC=useState(false),_brfD=_slicedToArray(_brfC,2),brfOpen=_brfD[0],setBrfOpen=_brfD[1];
   var _brfE=useState(false),_brfF=_slicedToArray(_brfE,2),brfLoad=_brfF[0],setBrfLoad=_brfF[1];
   var _brfG=useState(null),_brfH=_slicedToArray(_brfG,2),brfSummary=_brfH[0],setBrfSummary=_brfH[1];
@@ -7643,7 +7675,7 @@ var HomeScreen = function HomeScreen(_ref14) {
       // bloque dice "al dia" y NO vuelve a la lista cruda de _lbpAlertas.
       var filas=fr.deHoy
         ? fr.items.map(function(x){var u=window._lbpAsisUrg(x.urgencia);return {id:x.id,icon:u.ic,texto:x.titulo,color:u.c,route:''};})
-        : (window._lbpAlertas?window._lbpAlertas(data,_ahora):[]).map(function(a){return {id:a.id,icon:a.icon,texto:a.msg,color:a.color,route:a.route};});
+        : (window._lbpAlertas?window._lbpAlertas(data,_ahora,hFondos):[]).map(function(a){return {id:a.id,icon:a.icon,texto:a.msg,color:a.color,route:a.route};});
       if(!fr.deHoy&&!filas.length)return null;
       var _alDia=fr.deHoy&&!filas.length;
       var _tit=fr.deHoy?('🤖 Asistente '+(_alDia?'— al día ›':'('+filas.length+') ›')):('🚨 Alertas ('+filas.length+') ›');
@@ -8213,7 +8245,7 @@ alertasTodas && /*VENTANA_ALERTAS*/ (function(){
         )
       );
     }
-    var todas=window._lbpAlertas?window._lbpAlertas(data,_ahora):[];
+    var todas=window._lbpAlertas?window._lbpAlertas(data,_ahora,hFondos):[];
     return /*#__PURE__*/React.createElement(Modal, {
       title: "🚨 Alertas (" + todas.length + ")",
       onClose: function() { setAlertasTodas(false); }
@@ -23102,8 +23134,7 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
 
     // Build despachos context from app data
     var dataCtx = 'DESPACHOS REGISTRADOS EN SISTEMA ('+imports.length+'):\n'+(imports.length===0?'(ninguno registrado)':imports.map(function(imp){
-      var c = allClients.find(function(x){return x.id===imp.clientId;});
-      return '- '+(c?(c.businessName||c.name):'Sin marca')+' | Temporada:'+imp.season+' | '+imp.items+' prendas | $'+(imp.amount||0)+' USD | Estado:'+imp.status+' | Despacho:'+imp.dateDispatch+(imp.etaArica?' | ETA Arica:'+imp.etaArica:'')+(imp.etaAduana?' | ETA Aduana:'+imp.etaAduana:'')+(imp.etaStorage?' | ETA Almacen:'+imp.etaStorage:'')+(imp.limiteAduana?' | LIMITE EN ADUANA:'+imp.limiteAduana:'')+(imp.tributos?' | Tributos Bs:'+imp.tributos:'')+(imp.bultos?' | Bultos:'+imp.bultos:'')+(imp.received?' | Recibido:'+imp.received:'')+(function(){var _a=_impAutoriz(imp,_impHoy());return _a?' | Autorizacion previa'+(imp.via?' ('+imp.via+')':'')+': '+_a.texto:'';})()+(imp.notes?' | Obs:'+imp.notes:'');
+      return window._despLineaIA(imp, allClients, iFondos, _ahora);
     }).join('\n'));
 
     var systemPrompt = 'Eres asistente de logistica de importacion para Ventura Mall (La Paz, Bolivia). Analiza los despachos del sistema y los correos de logistica disponibles. Genera un REPORTE EJECUTIVO con: ## RESUMEN POR MARCA (estado, montos, ETAs), ## ALERTAS (retrasos, pendientes urgentes detectados en correos), ## CRONOGRAMA (proximas fechas clave), ## ACCIONES INMEDIATAS. USA SOLO datos reales. Sin inventar. Si no hay correos, indica lo que se sabe del sistema.';

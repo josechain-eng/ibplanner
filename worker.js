@@ -3501,7 +3501,29 @@ function _impAutoriz(imp, hoy) {
   return { nivel: 'dato', urgencia: null, texto: 'sin pedir \u00b7 marcar si es a\u00e9reo o mar\u00edtimo' };
 }
 
-function _asisDetectar(data, nowMs) {
+// El fondo calculado de una operacion (lo que la Mac publica en despfondos:<syncKey>), o null.
+// MISMA regla de cruce que la app (_despClaveOp + _despFondoDe): por el NOMBRE de la operacion,
+// sin mayusculas ni espacios de mas, y solo si el total es un numero finito.
+function _asisFondoDe(operacion, fondos) {
+  var norm = function (x) { return (typeof x === 'string') ? x.trim().replace(/\s+/g, ' ').toLowerCase() : ''; };
+  var k = norm(operacion);
+  if (!k || !fondos || typeof fondos !== 'object' || !Array.isArray(fondos.operaciones)) return null;
+  for (var i = 0; i < fondos.operaciones.length; i++) {
+    var o = fondos.operaciones[i];
+    if (o && typeof o === 'object' && norm(o.operacion) === k && typeof o.totalBs === 'number' && isFinite(o.totalBs)) return o;
+  }
+  return null;
+}
+// Lee los fondos publicados para el detector. Nunca lanza: sin fondos legibles queda null y el
+// aviso vuelve a lo escrito a mano.
+async function _asisFondosKV(env, syncKey) {
+  try {
+    const raw = await env.LBP_KV.get('despfondos:' + syncKey);
+    const j = raw ? JSON.parse(raw) : null;
+    return (j && Array.isArray(j.operaciones)) ? { operaciones: j.operaciones } : null;
+  } catch (e) { return null; }
+}
+function _asisDetectar(data, nowMs, fondos) {
   data = data || {};
   var BO = 4 * 3600 * 1000;
   var DIA = 86400000;
@@ -3623,7 +3645,10 @@ function _asisDetectar(data, nowMs) {
     // La cifra de tributos es lo que le da un dato verificable al item de aduana
     // (y viaja en el cuerpo del push de la regla dura). _lbpAlertas la pone; este
     // detector la habia perdido.
-    var trib = aNumero(imp.tributos);
+    // Si hay fondo calculado para la operacion manda ese (la ficha y el KPI ya lo usan); si no,
+    // el escrito a mano; si no hay ninguno, no se escribe ningun monto.
+    var fo = _asisFondoDe(imp.operacion, fondos);
+    var trib = fo ? fo.totalBs : aNumero(imp.tributos);
     adu.push({ id: 'aduana_' + imp.id, tipo: 'aduana', ruta: 'imports', refId: imp.id,
       texto: marca + ' ' + (imp.season || 'despacho') + ' - aduana ' + cuando
         + (trib ? ' \u00b7 Bs ' + miles(trib) : ''), dias: d,
@@ -4004,7 +4029,8 @@ async function _asisLineasDurasCorrer(env, now, fecha, horaBo, salida) {
     candidatos.push({ id: id, texto: String(texto || id).slice(0, 160) });
   };
   // (a) aduana a 1 dia o menos
-  _asisDetectar(data, now).forEach(function (s) {
+  const fondosKV = await _asisFondosKV(env, syncKey);
+  _asisDetectar(data, now, fondosKV).forEach(function (s) {
     if (s && s.tipo === 'aduana' && s.dias <= 1) agregar(s.id, s.texto);
   });
   // (b) los 'ya' de la ultima pasada
@@ -4133,7 +4159,8 @@ async function correrAsistente(env, pasada, nowMs, forzar) {
   await env.LBP_KV.put(marca, String(now), { expirationTtl: ASIS_MARK_TTL });
 
   // 4. Las senales del blob.
-  const senales = _asisDetectar(data, now);
+  const fondosKV = await _asisFondosKV(env, syncKey);
+  const senales = _asisDetectar(data, now, fondosKV);
 
   // 7. Lo que Pepe ya decidio. Va antes del correo porque tambien FILTRA los
   // hilos: levantar un correo que el descarto a mano es peor que repetirse.

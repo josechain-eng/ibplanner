@@ -34,10 +34,12 @@ function fuenteVar(nombre) {
   assert.ok(i > 0, 'no encuentro var ' + nombre + ' en worker.js');
   return src.slice(i, src.indexOf('};', i) + 2);
 }
-const nombres = ['_msBolivia', '_impAutoriz', '_asisDetectar', '_asisPasaLaVara', '_asisRecortar'];
-const { _asisDetectar, _asisPasaLaVara, _asisRecortar } = new Function(
+// 9-dic-2026: el detector recibe tambien los fondos calculados (_asisFondoDe los cruza
+// por el nombre de la operacion, igual que la app), asi el push dice el monto que la ficha sabe.
+const nombres = ['_msBolivia', '_impAutoriz', '_asisFondoDe', '_asisDetectar', '_asisPasaLaVara', '_asisRecortar'];
+const { _asisDetectar, _asisPasaLaVara, _asisRecortar, _asisFondoDe } = new Function(
   fuenteVar('PRIO_PESO') + '\n' + nombres.map(fuenteFuncion).join('\n')
-  + '\nreturn { _asisDetectar: _asisDetectar, _asisPasaLaVara: _asisPasaLaVara, _asisRecortar: _asisRecortar };'
+  + '\nreturn { _asisDetectar: _asisDetectar, _asisPasaLaVara: _asisPasaLaVara, _asisRecortar: _asisRecortar, _asisFondoDe: _asisFondoDe };'
 )();
 
 // La vara (martes 12:00 Bolivia = 16:00 UTC)
@@ -238,4 +240,37 @@ test('la alarma de hoy dice hace cuantas horas sono, como _lbpAlertas', () => {
   // Menos de una hora: no se inventa un "(hace 0h)".
   const r = _asisDetectar({ tasks: [t('2026-11-24T11:30')] }, MARTES);
   assert.ok(!/hace/.test(r[0].texto), 'con media hora no se escribe "(hace 0h)": ' + r[0].texto);
+});
+
+// --- A1: el push del celular tambien muestra el fondo CALCULADO ---
+test('el aviso de aduana del celular muestra el tributo CALCULADO cuando hay fondo publicado', () => {
+  // Es el unico canal que alcanza a Pepe lejos de la app. Con 13 de 21 despachos sin
+  // `tributos` escrito, el aviso no decia ningun monto mientras la ficha sabia que eran 412.000.
+  const imp = (o) => Object.assign({ id: 'i1', limiteAduana: '2026-11-25' }, o || {});
+  const f = { operaciones: [{ operacion: 'CMI187', totalBs: 412000, nivel: 'FIRME' }] };
+  const txt = (i, fo) => _asisDetectar({ imports: [i] }, MARTES, fo)[0].texto;
+  assert.ok(txt(imp({ operacion: 'CMI187', tributos: '' }), f).endsWith(' \u00b7 Bs 412.000'),
+    txt(imp({ operacion: 'CMI187', tributos: '' }), f));
+  // con las dos cifras manda el calculo
+  assert.ok(txt(imp({ operacion: 'CMI187', tributos: '999' }), f).endsWith(' \u00b7 Bs 412.000'));
+  // el cruce es por el NOMBRE normalizado de la operacion (mayusculas y espacios de mas no importan)
+  assert.ok(txt(imp({ operacion: '  cmi187 ', tributos: '' }), f).endsWith(' \u00b7 Bs 412.000'));
+  // otra operacion no presta su fondo
+  assert.ok(txt(imp({ operacion: 'CMI999', tributos: '999' }), f).endsWith(' \u00b7 Bs 999'));
+  // sin fondos leidos queda lo de a mano, y sin ninguno de los dos no se inventa un monto
+  assert.ok(txt(imp({ operacion: 'CMI187', tributos: '999' }), null).endsWith(' \u00b7 Bs 999'));
+  assert.ok(!/Bs/.test(txt(imp({ operacion: 'CMI187', tributos: '' }), null)));
+  assert.ok(!/Bs/.test(txt(imp({ operacion: 'CMI187', tributos: '' }), { operaciones: [{ operacion: 'CMI187', totalBs: 0 }] })));
+  // y el cruce no se cae con basura
+  assert.equal(_asisFondoDe('CMI187', { operaciones: 'x' }), null);
+  assert.equal(_asisFondoDe(null, f), null);
+  assert.equal(_asisFondoDe('CMI187', { operaciones: [null, { operacion: 'CMI187', totalBs: 'mucho' }] }), null);
+});
+
+test('los dos llamadores del detector en el worker le pasan los fondos del KV', () => {
+  // despfondos:<syncKey> lo escribe el mismo worker; _despachoUpdates ya lo lee.
+  const usos = [...src.matchAll(/_asisDetectar\(([^)]*)\)/g)].map((m) => m[1]).filter((a) => a.indexOf('data') === 0);
+  assert.ok(usos.length >= 2, 'esperaba los dos llamadores: ' + usos.length);
+  for (const a of usos) assert.equal(a.split(',').length, 3, '_asisDetectar(' + a + ') sin fondos');
+  assert.match(src, /despfondos:'\s*\+\s*syncKey/, 'nadie lee despfondos:<syncKey> para el detector');
 });
