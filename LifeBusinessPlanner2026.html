@@ -3111,8 +3111,8 @@ window._despAplicar = function(data, acciones, hoy){
 // `incluir` (tilde) y `forzar` (confirmo que ESTE codigo es el de este despacho).
 // forzar nace SOLO de un click explicito en la tarjeta: arranca en false, no se
 // hereda de la respuesta del servidor ni se reintenta solo.
-// El id de una propuesta es de CONTENIDO: ref + huella de los campos + importId (no del asunto,
-// la operacion ni las citas). Lo descartado se queda quieto; si el correo trae un dato distinto
+// El id de una propuesta es de CONTENIDO: lo que escribe (ref, campos, importId, operacion; las
+// citas solo si no hay campos). Lo descartado se queda quieto; si el correo trae un dato distinto
 // para el mismo embarque, o apunta a otro despacho, el id cambia y vuelve a preguntar.
 window._despItemId = function(h){
   var o = (h && typeof h === 'object') ? h : {};
@@ -3122,9 +3122,15 @@ window._despItemId = function(h){
   // el despacho sobre el que se escribe es parte del contenido: otro importId (o ninguno) es otra propuesta
   var vin = (o.vinculo && typeof o.vinculo === 'object') ? o.vinculo : null;
   var imp = JSON.stringify(vin && typeof vin.importId === 'string' ? vin.importId : null);
-  // las citas NO entran: el modelo puede citar otro tramo del mismo correo en cada analisis y el
-  // descarte tiene que quedarse quieto. Lo que escribe un despacho son los campos y el importId.
-  return ref + '|' + window._despHash(ck.join('\n') + '\u0001' + imp);
+  // El id cubre LO QUE LA PROPUESTA ESCRIBE. Con campos, lo escrito son los campos (las citas son
+  // respaldo, y el modelo puede citar otro tramo del mismo correo en cada analisis: no entran, para
+  // que el descarte se quede quieto). Sin campos, las citas SON el dato (cada una se graba en la
+  // bitacora) y entran. La operacion tambien se graba en el despacho; el asunto no, y queda fuera.
+  var op = JSON.stringify(typeof o.operacion === 'string' ? o.operacion : '');
+  var hs = null;
+  if (!ck.length) hs = (Array.isArray(o.hechos) ? o.hechos : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); })
+    .map(function(x){ return window._despHechoId(ref, x.msgId !== undefined ? x.msgId : x.id, x.texto); }).sort();
+  return ref + '|' + window._despHash(JSON.stringify([ck, hs, imp, op]));
 };
 // Una lectura es VIEJA si se analizo hace mas de 3 horas. La hora buena es la del servidor
 // (`calculadoEl`, cuando analizo; la comparten todos los dispositivos) y la local es la del ultimo

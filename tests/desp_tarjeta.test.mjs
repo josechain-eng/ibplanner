@@ -587,11 +587,12 @@ test('despDecididos viaja en _SYNC_LISTS, y la mezcla real une las decisiones de
   assert.deepEqual(mez.despDecididos.map(x => x.id).sort(), ['A|x', 'B|y']);
 });
 
-test('el id de un item es de CONTENIDO: ref + campos + importId; las citas NO cuentan', () => {
+test('el id de un item es de CONTENIDO: lo que se escribe (ref, campos, importId, operacion); con campos las citas NO cuentan', () => {
   const base = win._despItemId(hilo());
   assert.ok(base.startsWith('CMI187|'), base);
   assert.equal(win._despItemId(hilo()), base, 'determinista');
-  assert.equal(win._despItemId(hilo({ asunto: 'otro asunto', operacion: 'otra' })), base, 'asunto y operacion no son contenido');
+  assert.equal(win._despItemId(hilo({ asunto: 'otro asunto' })), base, 'el asunto no se escribe en ningun lado');
+  assert.notEqual(win._despItemId(hilo({ operacion: 'otra' })), base, 'la operacion SI se graba en el despacho');
   assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-21' } })), base, 'otra fecha');
   assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), base, 'otro campo');
   assert.equal(win._despItemId(hilo({ hechos: [{ msgId: 'm1', fecha: '2026-12-01', texto: 'otra frase' }] })), base, 'otra redaccion de la cita: mismo id');
@@ -616,6 +617,29 @@ test('las dos direcciones del id: solo-citas NO lo cambia; un campo o el importI
   const d = datos({ despDecididos: [dec(win._despItems(res(hilo()), d0, HOY)[0].id, 'no')] });
   const conOtrasCitas = win._despItems(res(hilo({ hechos: citas })), d, HOY);
   assert.equal(win._tpFiltrar(conOtrasCitas, d.despDecididos).length, 0, 'sigue descartada');
+});
+
+test('id: sin campos, las citas SON lo que se escribe y entran al id; el cruce con/sin campos nunca comparte id', () => {
+  const sin = (hechos, o) => hilo(Object.assign({ campos: {}, hechos }, o || {}));
+  const c1 = [{ msgId: 'm1', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }];
+  const c2 = [{ msgId: 'm2', fecha: '2026-12-02', texto: 'Se enviaron 12 bultos' }];
+  const base = win._despItemId(sin(c1));
+  assert.equal(win._despItemId(sin(c1)), base, 'determinista');
+  assert.notEqual(win._despItemId(sin(c2)), base, 'otra cita');
+  assert.notEqual(win._despItemId(sin(c1.concat(c2))), base, 'una cita de mas');
+  assert.notEqual(win._despItemId(sin([])), base, 'sin citas');
+  assert.equal(win._despItemId(sin(c1.concat(c2))), win._despItemId(sin(c2.concat(c1))), 'el orden no cuenta');
+  assert.equal(win._despItemId(sin(c1, { asunto: 'otro' })), base, 'el asunto sigue sin contar');
+  assert.notEqual(win._despItemId(sin(c1, { operacion: 'x' })), base, 'la operacion si');
+  assert.notEqual(win._despItemId(sin(c1, { vinculo: { importId: 'imp_2' } })), base, 'el importId si');
+  // cruce: con campos y sin campos para el mismo ref, mismas citas, nunca el mismo id
+  assert.notEqual(win._despItemId(hilo({ hechos: c1 })), base);
+  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-20' }, hechos: c1 })), win._despItemId(sin(c1)));
+  // por _despItems: descartar una cita sin campos NO silencia una cita nueva y distinta
+  const d0 = datos();
+  const d = datos({ despDecididos: [dec(win._despItems(res(sin(c1)), d0, HOY)[0].id, 'no')] });
+  assert.equal(win._tpFiltrar(win._despItems(res(sin(c2)), d, HOY), d.despDecididos).length, 1, 'la cita nueva vuelve a preguntar');
+  assert.equal(win._tpFiltrar(win._despItems(res(sin(c1)), d, HOY), d.despDecididos).length, 0, 'la misma sigue descartada');
 });
 
 test('el item lleva su id, y un item decidido no se pinta', () => {
