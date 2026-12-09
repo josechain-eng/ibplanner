@@ -3374,7 +3374,8 @@ window._despTributosMarcas = function(imports, clients, fondos, ahoraMs){
   var out = {}, usados = {};
   lista.forEach(function(i){
     var m = window._despMarcaDe(clients, i);
-    var r = out[m] = out[m] || {bs:0, calculado:false, supuesto:false, viejo:false, compartida:false, ignorado:0};
+    var r = out[m] = out[m] || {bs:0, calculado:false, supuesto:false, viejo:false, compartida:false, ignorado:0,
+      aduana:0, otros:0, partes:false, compartidas:[]};
     var u = usados[m] = usados[m] || Object.create(null);
     var t = window._despTributos(i, fondos, ahoraMs);
     if (t.origen !== 'calculado') { r.bs += t.bs; return; }
@@ -3385,7 +3386,19 @@ window._despTributosMarcas = function(imports, clients, fondos, ahoraMs){
     r.bs += t.bs; r.calculado = true;
     if (t.fondo.supuesto) r.supuesto = true;
     if (t.fondo.viejo) r.viejo = true;
-    if (Object.keys(porOp[k]).length > 1) r.compartida = true;
+    // aduana y otros, separados como ya hace la ficha: el total trae gastos que NO son
+    // tributos, y el KPI los mostraba bajo el rotulo "Tributos" (9-dic-2026).
+    if (t.fondo.aduanaBs !== null && t.fondo.otrosBs !== null) {
+      r.aduana += t.fondo.aduanaBs; r.otros += t.fondo.otrosBs; r.partes = true;
+    }
+    // El fondo es de la OPERACION entera y no se reparte: si la misma operacion cuenta en otra
+    // marca, el monto no se puede sumar entre marcas. Se dice con nombre y propio y sin prorratear.
+    var otras = Object.keys(porOp[k]).filter(function(x){ return x !== m; });
+    if (otras.length) {
+      r.compartida = true;
+      r.compartidas.push({operacion:(typeof t.fondo.operacion === 'string' && t.fondo.operacion) ? t.fondo.operacion : i.operacion,
+        bs:t.bs, con:otras});
+    }
   });
   return out;
 };
@@ -3622,8 +3635,18 @@ window._despPantalla = function(data, fondos, ahoraMs, filtro){
   });
   Object.keys(resumen).forEach(function(b){
     var t = resumen[b].trib, n = '';
-    if (t && t.calculado) n = 'incluye fondos calculados' + (t.supuesto ? ' · SUPUESTO' : '') + (t.viejo ? ' · de hace más de 30 días' : '') + (t.compartida ? ' · operación compartida con otra marca' : '');
+    if (t && t.calculado) n = 'incluye fondos calculados' + (t.supuesto ? ' · SUPUESTO' : '') + (t.viejo ? ' · de hace más de 30 días' : '');
     if (t && t.ignorado > 0) n += (n ? ' · ' : '') + 'no cuenta Bs ' + bs(t.ignorado) + ' escritos a mano';
+    // El rotulo no puede decir "Tributos" sobre un total que trae otros gastos: el numero
+    // publicado es el fondo entero para desaduanizar. Aduana y otros van aparte, como en la ficha.
+    resumen[b].tributosRotulo = (t && t.calculado) ? 'Fondos para desaduanizar' : 'Tributos (a mano)';
+    resumen[b].tributosDetalle = (t && t.partes) ? ('Aduana Bs ' + bs(t.aduana) + ' · Otros Bs ' + bs(t.otros)) : '';
+    // Una operacion compartida se dice con nombre propio: el monto es de la operacion entera y
+    // sumar los KPI de dos marcas lo cuenta dos veces (medido: 412.000 + 412.000 = 824.000).
+    (t && t.compartidas ? t.compartidas : []).forEach(function(c){
+      n += (n ? ' · ' : '') + 'Bs ' + bs(c.bs) + ' de la operación «' + c.operacion + '», compartida con '
+        + c.con.join(', ') + ' — no sumar entre marcas';
+    });
     resumen[b].nota = n;
     resumen[b].tributosTexto = bs(resumen[b].tributos);
   });
@@ -23341,8 +23364,9 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
                     React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'En proceso')),
                   stats.tributos>0&&React.createElement('div',{style:{background:'rgba(107,63,160,0.08)',borderRadius:8,padding:'8px',textAlign:'center'}},
                     React.createElement('div',{style:{fontSize:18,fontWeight:800,color:'var(--purple-light)'}},'Bs '+stats.tributosTexto),
-                    React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Tributos'),
-                    stats.nota&&React.createElement('div',{style:{fontSize:9,color:stats.trib&&(stats.trib.supuesto||stats.trib.viejo||stats.trib.ignorado>0)?'#FF9800':'var(--text-dim)',marginTop:2}},stats.nota)),
+                    React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},stats.tributosRotulo),
+                    stats.tributosDetalle&&React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginTop:2}},stats.tributosDetalle),
+                    stats.nota&&React.createElement('div',{style:{fontSize:10,color:stats.trib&&(stats.trib.supuesto||stats.trib.viejo||stats.trib.ignorado>0||stats.trib.compartida)?'#FF9800':'var(--text-dim)',marginTop:2}},stats.nota)),
                   stats.porVencer>0&&React.createElement('div',{style:{background:'rgba(239,68,68,0.08)',borderRadius:8,padding:'8px',textAlign:'center'}},
                     React.createElement('div',{style:{fontSize:18,fontWeight:800,color:'#ef4444'}},stats.porVencer),
                     React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Límite ≤ 7 días'))

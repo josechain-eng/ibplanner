@@ -812,9 +812,9 @@ test('un codigo con año (CMI187-26) se reconoce igual con guion, espacio o sin 
 // ---------------------------------------------------------------------------
 // ronda 3: ImportsScreen renderizada de verdad, para probar el cableado por conducta
 // ---------------------------------------------------------------------------
-function renderImports({ data, filtro = '', estado = '', fondosEstado, ficha: fichaId = null, win: w = win }) {
+function renderImports({ data, filtro = '', estado = '', fondosEstado, ficha: fichaId = null, win: w = win, tab = 'despachos' }) {
   const stub = { createElement: (type, p, ...kids) => ({ type, props: p || {}, kids: kids.flat(Infinity) }) };
-  const cola = ['despachos', false, null, filtro, estado, false, null, '', {}, fondosEstado, fichaId];   // el orden de los useState
+  const cola = [tab, false, null, filtro, estado, false, null, '', {}, fondosEstado, fichaId];   // el orden de los useState
   const useState = (ini) => [cola.length ? cola.shift() : ini, () => {}];
   const nada = () => null;
   const portapapeles = [];
@@ -1008,4 +1008,55 @@ test('A4: ImportsScreen guarda con _despFormGuardar dentro de setData, leyendo d
   assert.ok(/setData\(function\(d\)/.test(sv), 'setData sigue ignorando `d`');
   assert.ok(sv.includes('d.imports'), 'saveImport no lee d.imports');
   assert.ok(!/\bimports\.map\(|\[imp\]\.concat\(imports\)/.test(sv), 'saveImport sigue usando la foto del closure');
+});
+
+// ---------------------------------------------------------------------------
+// A5: el KPI por marca decia «Tributos» sobre un total con otros gastos, y lo repetia por marca
+// ---------------------------------------------------------------------------
+// Medido: CMI187 = Boss + Hugo, misma operacion, UN fondo de Bs 412.000 -> KPI Boss 412.000,
+// KPI Hugo 412.000, y la suma de los dos CSV da 824.000 (real 412.000). Ademas el numero es
+// `totalBs`, que incluye Bs 32.000 de otros gastos, bajo el rotulo «Tributos».
+// NO se prorratea (inventaria un numero): es un arreglo de presentacion.
+const F412 = () => fondos(fondo({ operacion: 'MARITIMO', aduanaBs: 380000, otrosBs: 32000, totalBs: 412000 }));
+const compartido = () => [imp({ id: 'imp_b', clientId: 'cl_boss' }), imp({ id: 'imp_h', clientId: 'cl_hugo' })];
+
+test('A5: el rotulo del KPI no dice «Tributos» sobre un total que trae otros gastos', () => {
+  const P = win._despPantalla({ imports: compartido(), clients }, F412(), AHORA, {});
+  const b = P.resumen.Boss;
+  assert.equal(b.tributos, 412000, 'el numero sigue siendo el publicado: no se prorratea');
+  assert.ok(b.tributosRotulo, 'no hay rotulo');
+  assert.ok(!/^Tributos$/.test(b.tributosRotulo), 'el rotulo sigue diciendo solo «Tributos»: ' + b.tributosRotulo);
+  // y el desglose se separa como ya hace la ficha
+  assert.ok(/380\.000/.test(b.tributosDetalle) && /32\.000/.test(b.tributosDetalle),
+    'falta el desglose aduana/otros: ' + b.tributosDetalle);
+  // un fondo sin desglose no inventa ceros
+  const sinDesg = win._despPantalla({ imports: compartido(), clients },
+    fondos(fondo({ aduanaBs: null, otrosBs: null, totalBs: 412000 })), AHORA, {});
+  assert.equal(sinDesg.resumen.Boss.tributosDetalle, '', 'sin partes publicadas no se inventa un desglose');
+  // lo escrito a mano (sin fondo) sigue siendo tributos a secas
+  const aMano = win._despPantalla({ imports: [imp({ id: 'a', clientId: 'cl_boss', operacion: '', tributos: '1.000' })], clients }, sinFondos(), AHORA, {});
+  assert.match(aMano.resumen.Boss.tributosRotulo, /[Tt]ributos/);
+});
+
+test('A5: la operacion compartida se rotula para que nadie sume los dos KPI', () => {
+  const P = win._despPantalla({ imports: compartido(), clients }, F412(), AHORA, {});
+  for (const [marca, otra] of [['Boss', 'Hugo'], ['Hugo', 'Boss']]) {
+    const n = P.resumen[marca].nota;
+    assert.ok(n.includes('412.000'), marca + ': la nota no dice el monto: ' + n);
+    assert.ok(n.includes('MARITIMO'), marca + ': la nota no nombra la operacion: ' + n);
+    assert.ok(n.includes(otra), marca + ': la nota no nombra la otra marca: ' + n);
+    assert.ok(/no sumar entre marcas/.test(n), marca + ': no dice que no se sume: ' + n);
+  }
+  // sin compartir, nada de eso aparece
+  const sola = win._despPantalla({ imports: [imp({ id: 'imp_b', clientId: 'cl_boss' })], clients }, F412(), AHORA, {});
+  assert.ok(!/no sumar entre marcas/.test(sola.resumen.Boss.nota), sola.resumen.Boss.nota);
+});
+
+test('A5: la pestana Resumen pinta el rotulo, el desglose y el aviso de no sumar', () => {
+  const t = textos(renderImports({ data: { imports: compartido(), clients, despachoHechos: [] }, fondosEstado: F412(), tab: 'resumen' }).arbol);
+  const junto = t.join('\n');
+  assert.ok(junto.includes('Bs 412.000'), junto);
+  assert.ok(/no sumar entre marcas/.test(junto), 'la pantalla no avisa que no se suma: ' + junto);
+  assert.ok(/380\.000/.test(junto) && /32\.000/.test(junto), 'la pantalla no muestra aduana y otros por separado: ' + junto);
+  assert.ok(!t.includes('Tributos'), 'sigue el rotulo «Tributos» sobre el total con otros gastos');
 });
