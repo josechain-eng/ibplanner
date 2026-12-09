@@ -369,6 +369,24 @@ test('la segunda llamada del dia sale del cache; refresh=1 la salta', async () =
   assert.equal(llamadasModelo, 2);
 });
 
+test('calculadoEl: la hora (ISO) en que se ANALIZO, la misma en la lectura cacheada; refresh=1 la renueva; sin hilos tambien la trae', async () => {
+  const env = entorno({ responder: () => ({ hilos: [{ n: 1, hechos: [], campos: { bultos: '12' } }] }) });
+  const antes = Date.now();
+  const a = await llamar(env);
+  const despues = Date.now();
+  assert.match(a.calculadoEl, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.ok(Date.parse(a.calculadoEl) >= antes && Date.parse(a.calculadoEl) <= despues, 'es la hora del analisis');
+  await new Promise(r => setTimeout(r, 15));
+  const b = await llamar(env);
+  assert.equal(b.cacheada, true);
+  assert.equal(b.calculadoEl, a.calculadoEl, 'la cacheada conserva la hora del analisis, no la de la lectura');
+  await new Promise(r => setTimeout(r, 15));
+  const c = await llamar(env, '&refresh=1');
+  assert.ok(Date.parse(c.calculadoEl) > Date.parse(a.calculadoEl), 'refresh la renueva');
+  const vacio = await llamar(entorno({ hilos: [] }));
+  assert.match(String(vacio.calculadoEl), /^\d{4}-/, 'sin hilos tambien');
+});
+
 test('una tanda caida no se cachea y se avisa', async () => {
   const hilos = Array.from({ length: 12 }, (_, i) => hilo('CMI' + (200 + i)));
   let k = 0;

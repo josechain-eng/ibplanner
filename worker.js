@@ -2587,7 +2587,7 @@ async function _despachoUpdates(env, url) {
   todos.sort(function (a, b) { return nuevoDe(b) < nuevoDe(a) ? -1 : (nuevoDe(b) > nuevoDe(a) ? 1 : 0); });
   const hilos = todos.slice(0, DU_MAX_HILOS).map(_duPreparar);
   const recortados = todos.length - hilos.length;
-  if (!hilos.length) return { ts: payload.actualizado || null, analizados: 0, recortados: 0, fallos: 0, tandas: 0, hilos: [], cacheada: false, note: 'Sin hilos de despachos publicados.' };
+  if (!hilos.length) return { ts: payload.actualizado || null, calculadoEl: new Date().toISOString(), analizados: 0, recortados: 0, fallos: 0, tandas: 0, hilos: [], cacheada: false, note: 'Sin hilos de despachos publicados.' };
   // Contexto: los despachos que ya existen y los nombres de operacion del calculo.
   let imports = [], clientes = {}, operaciones = [];
   try {
@@ -2621,7 +2621,9 @@ async function _despachoUpdates(env, url) {
   }));
   const fallos = resultados.map(function (r) { return r.fallo; }).filter(Boolean);
   if (fallos.length === tandas.length) return falla('La IA no respondio: ' + fallos[0], { analizados: hilos.length, recortados: recortados, descartes: fallos, cacheada: false });
-  const salida = { ts: payload.actualizado || null, analizados: hilos.length, recortados: recortados, fallos: fallos.length, tandas: tandas.length,
+  // calculadoEl: la hora (ISO, instante real) en que SE ANALIZO; la lectura cacheada la conserva.
+  // El cliente la usa para decidir si vuelve a pedir (mas de 3 horas).
+  const salida = { ts: payload.actualizado || null, calculadoEl: new Date().toISOString(), analizados: hilos.length, recortados: recortados, fallos: fallos.length, tandas: tandas.length,
                    descartes: fallos, hilos: [].concat.apply([], resultados.map(function (r) { return r.hilos; })), cacheada: false };
   // Con una tanda caida no se cachea: el proximo pedido reintenta.
   if (!fallos.length) {

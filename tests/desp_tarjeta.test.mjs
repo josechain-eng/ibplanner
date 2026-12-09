@@ -21,7 +21,7 @@ const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const win = {};
 for (const n of ['_despFecha', '_despHoyMs', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
-  '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
+  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
   new Function('window', '_impAutoriz', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz);
 }
 const BLOQUE = corte('var DespachosCorreo = function DespachosCorreo(props) {', '\n};\n');
@@ -336,22 +336,24 @@ test('se monta en el Home despues de la tarjeta de campanas/propuestas y sin JSX
 // ---------- 9. el componente por dentro: efectos, clics y lo que escribe ----------
 // Monta con hooks de mentira que REGISTRAN: cada setter anota (indice del estado, valor) y los
 // efectos se guardan para correrlos a mano.
-function montar(data, estados, { url = 'https://w.test', key = 'k 1', respuesta, falla, hoy = HOY } = {}) {
+function montar(data, estados, { url = 'https://w.test', key = 'k 1', respuesta, falla, hoy = HOY, ahora, almacen } = {}) {
   const cola = estados.slice(), sets = [], efectos = [], fetches = [], setDatas = [], vals = [], memo = [];
   let n = 0, mm = 0, vistas = 0;
   const stub = { createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(Infinity) }) };
   const useState = (ini) => { const k = n++; if (!(k in vals)) { const v = cola.length ? cola.shift() : ini; vals[k] = v === undefined ? ini : v; } return [vals[k], (x) => sets.push([k, x])]; };
   const useMemo = (f, deps) => { const k = mm++; const m = memo[k]; if (m && m.deps.length === deps.length && m.deps.every((x, i) => x === deps[i])) return m.val; const val = f(); memo[k] = { deps, val }; return val; };
   const w = Object.assign(Object.create(win), { LBP_WORKER_URL: url, _despVista: (...a) => { vistas++; return win._despVista(...a); } });
-  const fetchStub = (u) => { fetches.push(u); return falla ? Promise.reject(new Error('x')) : Promise.resolve({ json: () => Promise.resolve(respuesta) }); };
+  const fetchStub = (u) => { fetches.push(u); const r = typeof respuesta === 'function' ? respuesta(u) : respuesta; return (falla && (falla === true || falla(u))) ? Promise.reject(new Error('x')) : Promise.resolve({ json: () => Promise.resolve(r) }); };
+  const alm = almacen || {};
+  const ls = { getItem: (k) => (k === 'lbp_sync_key' ? key : (k in alm ? alm[k] : null)), setItem: (k, v) => { alm[k] = String(v); } };
   const Comp = new Function('React', 'useState', 'useEffect', 'useMemo', 'window', 'localStorage', 'fetch', '_impHoy', BLOQUE + '\nreturn DespachosCorreo;')(
-    stub, useState, (f) => efectos.push(f), useMemo, w, { getItem: () => key }, fetchStub, _impHoy);
-  const m = { sets, efectos, fetches, setDatas, vistas: () => vistas };
-  m.rerender = (d2) => { n = 0; mm = 0; m.arbol = Comp({ data: d2, setData: (f) => setDatas.push(f), hoy }); return m.arbol; };
+    stub, useState, (f) => efectos.push(f), useMemo, w, ls, fetchStub, _impHoy);
+  const m = { sets, efectos, fetches, setDatas, almacen: alm, vistas: () => vistas };
+  m.rerender = (d2) => { n = 0; mm = 0; m.arbol = Comp({ data: d2, setData: (f) => setDatas.push(f), hoy, ahora }); return m.arbol; };
   m.rerender(data);
   return m;
 }
-const espera = () => new Promise(r => setTimeout(r, 0));
+const espera = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
 
 test('al abrir, trae /despacho-updates con la clave codificada y sin refresh', async () => {
   const d = datos();
@@ -822,4 +824,116 @@ test('Guardar conserva las propuestas que quedaban: destilda lo guardado y deja 
   assert.equal(sig[1].incluir, false);
   assert.equal(sig[0].forzar, false);
   assert.equal(sig[1].ref, 'CMI300');
+});
+
+// =========================== RONDA 2: RELECTURA POR ANTIGUEDAD ===========================
+const H3 = 3 * 3600 * 1000;
+const AHORA = Date.UTC(2026, 11, 16, 15, 0, 0);
+const iso = (ms) => new Date(ms).toISOString();
+const urlRefresh = (u) => String(u).includes('&refresh=1');
+
+test('_despVieja: mas de 3 horas desde el analisis del SERVIDOR; sin marca valida usa la local; sin ninguna, no se sabe', () => {
+  const v = win._despVieja;
+  assert.equal(v({ calculadoEl: iso(AHORA - H3) }, AHORA, null), false, 'justo 3 horas no es vieja');
+  assert.equal(v({ calculadoEl: iso(AHORA - H3 - 1) }, AHORA, null), true);
+  assert.equal(v({ calculadoEl: iso(AHORA - H3 + 1000) }, AHORA, null), false);
+  assert.equal(v({ calculadoEl: iso(AHORA - 3600000) }, AHORA, null), false);
+  assert.equal(v({ calculadoEl: iso(AHORA + 3600000) }, AHORA, null), false, 'una marca del futuro no es vieja');
+  assert.equal(v({ calculadoEl: iso(AHORA - 3600000) }, AHORA, AHORA - 10 * H3), false, 'manda la del servidor, no la local');
+  assert.equal(v({ calculadoEl: iso(AHORA - 5 * H3) }, AHORA, AHORA - 1000), true, 'manda la del servidor, no la local');
+  for (const mala of [undefined, null, '', 'ayer', 12345, {}]) {
+    assert.equal(v({ calculadoEl: mala }, AHORA, AHORA - H3 - 1), true, 'marca ilegible: cae a la local (' + JSON.stringify(mala) + ')');
+    assert.equal(v({ calculadoEl: mala }, AHORA, AHORA - 1000), false);
+    assert.equal(v({ calculadoEl: mala }, AHORA, null), false, 'sin ninguna marca no se sabe: no se relee');
+  }
+  assert.equal(v(null, AHORA, null), false);
+});
+
+const respuestaCon = (calculadoEl) => Object.assign({}, res(hilo()), calculadoEl === undefined ? {} : { calculadoEl });
+
+test('una lectura de mas de 3 horas se vuelve a pedir SOLA con refresh=1, una vez, y reemplaza a la vieja', async () => {
+  const nueva = hilo({ campos: { etaArica: '2026-12-22' } });
+  const m = montar(datos(), ['cargando'], { ahora: AHORA, respuesta: (u) => urlRefresh(u) ? Object.assign(res(nueva), { calculadoEl: iso(AHORA) }) : respuestaCon(iso(AHORA - H3 - 60000)) });
+  m.efectos[0](); await espera();
+  assert.deepEqual(m.fetches, ['https://w.test/despacho-updates?key=k%201', 'https://w.test/despacho-updates?key=k%201&refresh=1']);
+  const ult = m.sets.filter(x => x[0] === 1).pop()[1];
+  assert.equal(ult([])[0].campos.etaArica, '2026-12-22', 'queda la lectura nueva');
+  assert.ok(!m.sets.some(x => x[0] === 0 && x[1] === 'cargando' && m.sets.indexOf(x) > 1), 'la relectura automatica no parpadea la tarjeta');
+});
+
+test('una lectura de menos de 3 horas no se vuelve a pedir', async () => {
+  const m = montar(datos(), ['cargando'], { ahora: AHORA, respuesta: respuestaCon(iso(AHORA - H3 + 60000)) });
+  m.efectos[0](); await espera();
+  assert.equal(m.fetches.length, 1);
+});
+
+test('la relectura automatica no se encadena: si la lectura nueva TAMBIEN vino vieja, no vuelve a pedir', async () => {
+  const m = montar(datos(), ['cargando'], { ahora: AHORA, respuesta: respuestaCon(iso(AHORA - 9 * H3)) });
+  m.efectos[0](); await espera();
+  assert.equal(m.fetches.length, 2);
+  assert.ok(urlRefresh(m.fetches[1]));
+});
+
+test('el boton manual (refresh=1) no dispara una segunda relectura aunque la marca sea vieja', async () => {
+  const m = montar(datos(), ['', win._despItems(res(hilo()), datos(), HOY), '', null], { ahora: AHORA, respuesta: respuestaCon(iso(AHORA - 9 * H3)) });
+  botones(m.arbol, '↻ volver a leer')[0].props.onClick(); await espera();
+  assert.equal(m.fetches.length, 1);
+  assert.ok(urlRefresh(m.fetches[0]));
+});
+
+test('si la relectura automatica falla, se queda con la lectura que ya habia y no muestra error', async () => {
+  for (const fallo of [(u) => urlRefresh(u), true]) {
+    const m = montar(datos(), ['cargando'], { ahora: AHORA, falla: fallo === true ? (u) => urlRefresh(u) : fallo, respuesta: respuestaCon(iso(AHORA - 9 * H3)) });
+    m.efectos[0](); await espera();
+    assert.equal(m.fetches.length, 2);
+    assert.ok(!m.sets.some(x => x[0] === 1 && x[1] === null), 'no borra las propuestas');
+    assert.ok(!m.sets.some(x => x[0] === 2 && x[1] !== ''), 'no pone un error');
+  }
+  const m2 = montar(datos(), ['cargando'], { ahora: AHORA, respuesta: (u) => urlRefresh(u) ? { error: 'Briefing respondio 500', hilos: [] } : respuestaCon(iso(AHORA - 9 * H3)) });
+  m2.efectos[0](); await espera();
+  assert.ok(!m2.sets.some(x => x[0] === 1 && x[1] === null));
+  assert.ok(!m2.sets.some(x => x[0] === 2 && x[1] !== ''));
+});
+
+test('DOS DISPOSITIVOS: si el primero relee, el segundo (30 min despues) ve la lectura fresca del servidor y NO pide otra', async () => {
+  // un servidor de mentira con su cache: refresh=1 re-analiza y renueva calculadoEl
+  const servidor = { calculadoEl: iso(AHORA - 4 * 3600000) };
+  let ahoraServidor = AHORA, analisis = 0;
+  const responde = (u) => { if (urlRefresh(u)) { analisis++; servidor.calculadoEl = iso(ahoraServidor); } return respuestaCon(servidor.calculadoEl); };
+  const mac = montar(datos(), ['cargando'], { ahora: AHORA, respuesta: responde });
+  mac.efectos[0](); await espera();
+  assert.equal(analisis, 1, 'la Mac encontro la lectura vieja y la renovo');
+  ahoraServidor = AHORA + 30 * 60000;
+  const cel = montar(datos(), ['cargando'], { ahora: AHORA + 30 * 60000, respuesta: responde });
+  cel.efectos[0](); await espera();
+  assert.equal(cel.fetches.length, 1, 'el celular lee y listo');
+  assert.equal(analisis, 1, 'un solo analisis para los dos dispositivos');
+  // control: pasadas otras 3 horas, quien abra vuelve a renovar
+  ahoraServidor = AHORA + 4 * 3600000;
+  const luego = montar(datos(), ['cargando'], { ahora: ahoraServidor, respuesta: responde });
+  luego.efectos[0](); await espera();
+  assert.equal(analisis, 2);
+});
+
+test('sin marca del servidor (worker sin actualizar) la antiguedad la mide la hora local de la ultima lectura de ESTE dispositivo', async () => {
+  const almacen = {};
+  const m1 = montar(datos(), ['cargando'], { ahora: AHORA, almacen, respuesta: respuestaCon(undefined) });
+  m1.efectos[0](); await espera();
+  assert.equal(m1.fetches.length, 1, 'primera vez: no se sabe la edad, no se relee');
+  assert.equal(almacen.lbp_desp_leido, String(AHORA), 'queda anotada la lectura');
+  const m2 = montar(datos(), ['cargando'], { ahora: AHORA + H3 - 1000, almacen, respuesta: respuestaCon(undefined) });
+  m2.efectos[0](); await espera();
+  assert.equal(m2.fetches.length, 1, 'dentro de las 3 horas');
+  const m3 = montar(datos(), ['cargando'], { ahora: AHORA + H3 + 1000, almacen, respuesta: respuestaCon(undefined) });
+  m3.efectos[0](); await espera();
+  assert.equal(m3.fetches.length, 2, 'pasadas las 3 horas relee');
+  assert.ok(urlRefresh(m3.fetches[1]));
+  assert.equal(almacen.lbp_desp_leido, String(AHORA + H3 + 1000), 'y vuelve a anotar');
+});
+
+test('con marca del servidor no se toca la hora local', async () => {
+  const almacen = {};
+  const m = montar(datos(), ['cargando'], { ahora: AHORA, almacen, respuesta: respuestaCon(iso(AHORA - 1000)) });
+  m.efectos[0](); await espera();
+  assert.deepEqual(almacen, {});
 });

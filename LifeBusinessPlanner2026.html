@@ -3123,6 +3123,16 @@ window._despItemId = function(h){
     .map(function(x){ return window._despHechoId(ref, x.msgId !== undefined ? x.msgId : x.id, x.texto); }).sort();
   return ref + '|' + window._despHash(ck.join('\n') + '\u0001' + hs.join('\n'));
 };
+// Una lectura es VIEJA si se analizo hace mas de 3 horas. La hora buena es la del servidor
+// (`calculadoEl`, cuando analizo; la comparten todos los dispositivos). Si no viene (worker sin
+// actualizar) se usa la hora local de la ultima lectura de este dispositivo; sin ninguna de las
+// dos no se sabe la edad y no se relee. Cada relectura cuesta un analisis del modelo.
+window._despVieja = function(res, ahora, localMs){
+  var m = (res && typeof res.calculadoEl === 'string') ? Date.parse(res.calculadoEl) : NaN;
+  if (!isFinite(m)) m = (typeof localMs === 'number' && isFinite(localMs)) ? localMs : NaN;
+  if (!isFinite(m)) return false;
+  return ahora - m > 3 * 3600 * 1000;
+};
 // Al volver a leer: lo nuevo reemplaza a lo viejo, pero lo que la persona destildo sigue
 // destildado y `forzar` NO se hereda (es un acto de cada vez).
 window._despMezclar = function(prev, nuevos){
@@ -21523,18 +21533,27 @@ var DespachosCorreo = function DespachosCorreo(props) {
   var _c = useState(''), err = _c[0], setErr = _c[1];
   var _d = useState(null), hecho = _d[0], setHecho = _d[1];
   var hoy = props.hoy || _impHoy();
-  var traer = function(refrescar){
+  // `auto`: la relectura por antiguedad. Es silenciosa: no parpadea la tarjeta y, si falla,
+  // se queda con la lectura que ya habia.
+  var traer = function(refrescar, auto){
     var key = localStorage.getItem('lbp_sync_key') || '';
-    if (!window.LBP_WORKER_URL || !key) { setFase(''); setErr(''); return; }
-    setFase('cargando'); setErr('');
+    if (!window.LBP_WORKER_URL || !key) { if (!auto) { setFase(''); setErr(''); } return; }
+    if (!auto) { setFase('cargando'); setErr(''); }
     fetch(window.LBP_WORKER_URL+'/despacho-updates?key='+encodeURIComponent(key)+(refrescar?'&refresh=1':''))
       .then(function(r){return r.json();})
       .then(function(res){
-        setFase('');
-        if (!res || res.error) { setItems(null); setErr((res && res.error) || 'No pude leer los correos de despachos.'); return; }
+        if (!auto) setFase('');
+        if (!res || res.error) { if (auto) return; setItems(null); setErr((res && res.error) || 'No pude leer los correos de despachos.'); return; }
         setItems(function(prev){ return window._despMezclar(prev, window._despItems(res, data, hoy)); });
+        var ahora = props.ahora || Date.now();
+        var l = localStorage.getItem('lbp_desp_leido');
+        var local = (l === null || l === undefined || l === '') ? null : Number(l);
+        // sin hora del servidor, esta lectura es la referencia local de la proxima vez
+        var conMarca = isFinite(Date.parse(res.calculadoEl));
+        if (!conMarca && (refrescar || local === null)) localStorage.setItem('lbp_desp_leido', String(ahora));
+        if (!refrescar && window._despVieja(res, ahora, local)) traer(true, true);
       })
-      .catch(function(){ setFase(''); setItems(null); setErr('Error de red al leer los correos de despachos.'); });
+      .catch(function(){ if (auto) return; setFase(''); setItems(null); setErr('Error de red al leer los correos de despachos.'); });
   };
   useEffect(function(){ traer(false); }, []);
   // Las vistas corren la compuerta (con sus hashes sobre toda la bitacora): se calculan
