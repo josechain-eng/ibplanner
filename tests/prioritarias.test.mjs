@@ -40,7 +40,7 @@ function fuenteVar(nombre) {
   assert.ok(i > 0, 'no encuentro var ' + nombre + ' en worker.js');
   return src.slice(i, src.indexOf('};', i) + 2);
 }
-const nombres = ['_hoyBolivia', '_msBolivia', '_prioAbiertas', '_asisDetectar'];
+const nombres = ['_hoyBolivia', '_msBolivia', '_impAutoriz', '_prioAbiertas', '_asisDetectar'];
 const { _prioAbiertas, _asisDetectar } = new Function(
   ['PRIO_PESO', 'PRIO_MUERTA'].map(fuenteVar).join('\n') + '\n'
   + nombres.map(fuenteFuncion).join('\n')

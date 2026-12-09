@@ -97,7 +97,8 @@ test('el CSV se lleva las tres columnas, en el mismo orden que las filas', () =>
   // separadores de columna: se saca antes de contar.
   const cols = (s) => s.replace(/\.replace\(\/,\/g,';'\)/, '').split(',').length;
   assert.equal(cols(h), cols(r), 'cabeceras y filas no coinciden');
-  assert.equal(cols(h), 14, 'tienen que ser 14 columnas');
+  // 9-dic-2026 (v5.99): +3 al final (via y autorizacion previa).
+  assert.equal(cols(h), 17, 'tienen que ser 17 columnas');
   for (const col of ['Límite Aduana', 'Tributos Bs', 'Bultos']) assert.ok(h.includes(col), 'falta columna ' + col);
   assert.ok(r.indexOf('imp.limiteAduana') < r.indexOf('imp.tributos'), 'limite va antes de tributos');
   assert.ok(r.indexOf('imp.tributos') < r.indexOf('imp.bultos'), 'tributos va antes de bultos');

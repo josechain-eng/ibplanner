@@ -2943,6 +2943,77 @@ function _prioAbiertas(data, nowMs) {
   return out;
 }
 
+// Autorizacion previa de importacion (Pepe, 9-dic-2026). La solicitud entra hasta
+// el MARTES 18:00, el comite la ve el viernes y se entrega el lunes o martes
+// siguiente: pedida un martes, esta en mano a los 7 dias. Vale 90 dias.
+//  \u00b7 AEREO: tiene que estar antes de la salida (dateDispatch). Se avisa desde 4
+//    semanas antes; el ultimo martes util es el que queda 7 dias antes de salir.
+//  \u00b7 MARITIMO: se pide cuando el barco va por la MITAD del viaje (entre la salida
+//    y la ETA Arica), no antes: si el barco se atrasa (marejadas, marchas o
+//    bloqueos en Arica o de este lado) la autorizacion vence y hay que sacar otra.
+//    El ultimo martes util es el que queda 7 dias antes de llegar a Arica.
+// Funcion pura: `hoy` es 'AAAA-MM-DD' (dia de Bolivia). La misma funcion vive en
+// LifeBusinessPlanner2026.html y en worker.js; si cambia una, cambiar la otra
+// (tests/autorizacion_previa.test.mjs las compara).
+// Devuelve null si no aplica; si no, {nivel, urgencia, texto}:
+//   nivel: ok | espera | pedir | tarde | dato ; urgencia: 'ya' | 'hoy' | null.
+function _impAutoriz(imp, hoy) {
+  if (!imp || ['PENDIENTE', 'EN_TR\u00c1NSITO'].indexOf(imp.status || 'PENDIENTE') < 0) return null;
+  var DIA = 86400000;
+  var f = function (s) {
+    var p = String(s || '').slice(0, 10).split('-');
+    if (p.length !== 3) return null;
+    var ms = Date.UTC(+p[0], +p[1] - 1, +p[2]);
+    return isFinite(ms) ? ms : null;
+  };
+  var dm = function (ms) { var d = new Date(ms); return ('0' + d.getUTCDate()).slice(-2) + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2); };
+  var martesDesde = function (ms) { return ms + ((2 - new Date(ms).getUTCDay() + 7) % 7) * DIA; };   // primer martes >= ms
+  var martesHasta = function (ms) { return ms - ((new Date(ms).getUTCDay() - 2 + 7) % 7) * DIA; };  // ultimo martes <= ms
+  var h = f(hoy); if (h === null) return null;
+  var via = String(imp.via || '').toUpperCase();
+  if (!via) {
+    var n = String(imp.notes || '');
+    if (/a[e\u00e9]re[oa]/i.test(n)) via = 'AEREO';
+    else if (/mar[i\u00ed]tim|barco|buque|naviera|contenedor/i.test(n)) via = 'MARITIMO';
+  }
+  var est = String(imp.autorizacion || '').toUpperCase();
+  var llegada = f(imp.etaAduana) || f(imp.etaArica) || f(imp.etaStorage);
+  if (est === 'APROBADA') {
+    var ap = f(imp.autorizacionFecha);
+    if (ap === null) return { nivel: 'ok', urgencia: null, texto: 'aprobada (falta la fecha para controlar los 90 d\u00edas)' };
+    var vence = ap + 90 * DIA;
+    if (vence < h) return { nivel: 'tarde', urgencia: 'ya', texto: 'VENCIDA el ' + dm(vence) + ': hay que sacar otra' };
+    if (llegada !== null && vence < llegada)
+      return { nivel: 'tarde', urgencia: 'hoy', texto: 'vence el ' + dm(vence) + ', antes de que llegue (' + dm(llegada) + '): ver si hay que sacar otra' };
+    return { nivel: 'ok', urgencia: null, texto: 'aprobada, vale hasta el ' + dm(vence) };
+  }
+  if (est === 'SOLICITADA') return { nivel: 'ok', urgencia: null, texto: 'solicitada, falta que la entreguen' };
+  var sale = f(imp.dateDispatch);
+  if (via === 'AEREO') {
+    if (sale === null) return { nivel: 'dato', urgencia: null, texto: 'sin pedir \u00b7 falta la fecha de salida para saber hasta cu\u00e1ndo' };
+    var ult = martesHasta(sale - 7 * DIA);
+    if (h < sale - 28 * DIA) return { nivel: 'espera', urgencia: null, texto: 'pedirla a m\u00e1s tardar el martes ' + dm(ult) + ' (sale el ' + dm(sale) + ')' };
+    if (sale < h) return { nivel: 'dato', urgencia: null, texto: 'sin pedir \u00b7 la fecha de salida (' + dm(sale) + ') ya pas\u00f3: actualizar el despacho' };
+    if (h > ult)
+      return { nivel: 'tarde', urgencia: 'ya', texto: 'SIN PEDIR y ya no llega antes de la salida (' + dm(sale) + '): meterla el martes ' + dm(martesDesde(h)) + ' y hablar con la franquicia' };
+    return { nivel: 'pedir', urgencia: martesDesde(h) === ult ? 'ya' : 'hoy',
+      texto: 'PEDIRLA: \u00faltimo martes ' + dm(ult) + ' hasta las 18:00 (sale el ' + dm(sale) + ')' };
+  }
+  if (via === 'MARITIMO') {
+    var ari = f(imp.etaArica);
+    if (sale === null || ari === null) return { nivel: 'dato', urgencia: null, texto: 'sin pedir \u00b7 faltan la salida y la ETA Arica para saber cu\u00e1ndo (se pide a mitad del viaje)' };
+    var mitad = sale + Math.floor((ari - sale) / DIA / 2) * DIA;
+    var ultM = martesHasta(ari - 7 * DIA);
+    var primero = martesDesde(mitad);
+    if (ari < h) return { nivel: 'dato', urgencia: null, texto: 'sin pedir \u00b7 la ETA Arica (' + dm(ari) + ') ya pas\u00f3: actualizar el despacho' };
+    if (h < mitad) return { nivel: 'espera', urgencia: null, texto: 'no antes del martes ' + dm(primero) + ' (mitad del viaje): si el barco se atrasa, vence' };
+    if (h > ultM) return { nivel: 'tarde', urgencia: 'ya', texto: 'SIN PEDIR y ya no llega antes de Arica (' + dm(ari) + '): meterla el martes ' + dm(martesDesde(h)) };
+    return { nivel: 'pedir', urgencia: martesDesde(h) === ultM ? 'ya' : 'hoy',
+      texto: 'PEDIRLA: el barco va por la mitad \u00b7 \u00faltimo martes ' + dm(ultM) + ' hasta las 18:00 (llega a Arica el ' + dm(ari) + ')' };
+  }
+  return { nivel: 'dato', urgencia: null, texto: 'sin pedir \u00b7 marcar si es a\u00e9reo o mar\u00edtimo' };
+}
+
 function _asisDetectar(data, nowMs) {
   data = data || {};
   var BO = 4 * 3600 * 1000;
@@ -3065,7 +3136,20 @@ function _asisDetectar(data, nowMs) {
       urgencia: d <= 1 ? 'ya' : 'hoy' });
   });
   adu.sort(function (a, b) { return a.dias - b.dias; });
-  return adu.concat(out);
+  // 6. Autorizacion previa de importacion (9-dic-2026): la misma regla que la
+  // tarjeta del despacho y el Home (_impAutoriz). Solo las que piden algo.
+  var hoyTxt = hoyBo.toISOString().slice(0, 10);   // hoyBo ya tiene restado el offset de Bolivia
+  var aut = [];
+  (data.imports || []).forEach(function (imp) {
+    var au = _impAutoriz(imp, hoyTxt);
+    if (!au || !au.urgencia) return;
+    var cli = (data.clients || []).find(function (x) { return x && x.id === imp.clientId; });
+    var marca = cli ? (cli.businessName || cli.name) : 'Sin asignar';
+    aut.push({ id: 'autoriz_' + imp.id, tipo: 'autorizacion', ruta: 'imports', refId: imp.id,
+      texto: marca + ' ' + (imp.season || 'despacho') + ' - autorizacion previa: ' + au.texto, dias: 0, urgencia: au.urgencia });
+  });
+  aut.sort(function (a, b) { return (a.urgencia === 'ya' ? 0 : 1) - (b.urgencia === 'ya' ? 0 : 1); });
+  return adu.concat(aut, out);
 }
 
 // Decide si el telefono suena. Manda con al menos un "ya" o con dos "hoy"; un

@@ -605,7 +605,9 @@ test('_lbpAlertas no cambio', () => {
   // muestra esto. El hash es byte a byte de la funcion entera.
   const fuente = fuenteWin('_lbpAlertas');
   const sha = crypto.createHash('sha256').update(fuente, 'utf8').digest('hex');
-  assert.equal(sha, '370e932038a09d3c13b3a11063ea8d2cc0e57875c0d3a260ce8297c172d0181b',
+  // 9-dic-2026 (v5.99): cambio a proposito, regla 6 de autorizacion previa de
+  // importacion (tests/autorizacion_previa.test.mjs). Hash nuevo puesto a mano.
+  assert.equal(sha, '0f7623f139101166548dbd6f14a6942697fde0a4d2af778042235777c658f03e',
     'window._lbpAlertas tiene que quedar intacta en esta tarea');
 });
 

@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '5.98';
+  window.LBP_VERSION = '5.99';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -282,6 +282,20 @@
         route:'imports',_d:d});
     });
     _adu.sort(function(a,b){return a._d-b._d;});
+    // 6. Autorizacion previa de importacion sin pedir a tiempo (9-dic-2026). Van
+    // detras de aduana y delante del resto: 'ya' primero (es el ultimo martes o ya
+    // es tarde). Solo las que piden algo: espera, ok y dato no son alertas.
+    var _aut=[], _hoyAut=_impHoy(now);
+    (data.imports||[]).forEach(function(imp){
+      var au=_impAutoriz(imp,_hoyAut);
+      if(!au||!au.urgencia)return;
+      var ci=(data.clients||[]).find(function(x){return x.id===imp.clientId;});
+      var marca=ci?(ci.businessName||ci.name):'Sin asignar';
+      _aut.push({id:'autoriz_'+imp.id,icon:'🛂',color:au.urgencia==='ya'?'#ef4444':'#FF9800',
+        msg:marca+' '+(imp.season||'despacho')+' — autorización previa: '+au.texto,route:'imports',_u:au.urgencia==='ya'?0:1});
+    });
+    _aut.sort(function(a,b){return a._u-b._u;});
+    if(_aut.length) alerts=_aut.concat(alerts);
     if(_adu.length) alerts=_adu.concat(alerts);
     return alerts;
   };
@@ -21712,6 +21726,83 @@ function _impLimiteColor(d) {
   return 'var(--text-dim)';
 }
 
+// Autorizacion previa de importacion (Pepe, 9-dic-2026). La solicitud entra hasta
+// el MARTES 18:00, el comite la ve el viernes y se entrega el lunes o martes
+// siguiente: pedida un martes, esta en mano a los 7 dias. Vale 90 dias.
+//  · AEREO: tiene que estar antes de la salida (dateDispatch). Se avisa desde 4
+//    semanas antes; el ultimo martes util es el que queda 7 dias antes de salir.
+//  · MARITIMO: se pide cuando el barco va por la MITAD del viaje (entre la salida
+//    y la ETA Arica), no antes: si el barco se atrasa (marejadas, marchas o
+//    bloqueos en Arica o de este lado) la autorizacion vence y hay que sacar otra.
+//    El ultimo martes util es el que queda 7 dias antes de llegar a Arica.
+// Funcion pura: `hoy` es 'AAAA-MM-DD' (dia de Bolivia). La misma funcion vive en
+// LifeBusinessPlanner2026.html y en worker.js; si cambia una, cambiar la otra
+// (tests/autorizacion_previa.test.mjs las compara).
+// Devuelve null si no aplica; si no, {nivel, urgencia, texto}:
+//   nivel: ok | espera | pedir | tarde | dato ; urgencia: 'ya' | 'hoy' | null.
+function _impAutoriz(imp, hoy) {
+  if (!imp || ['PENDIENTE', 'EN_TRÁNSITO'].indexOf(imp.status || 'PENDIENTE') < 0) return null;
+  var DIA = 86400000;
+  var f = function (s) {
+    var p = String(s || '').slice(0, 10).split('-');
+    if (p.length !== 3) return null;
+    var ms = Date.UTC(+p[0], +p[1] - 1, +p[2]);
+    return isFinite(ms) ? ms : null;
+  };
+  var dm = function (ms) { var d = new Date(ms); return ('0' + d.getUTCDate()).slice(-2) + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2); };
+  var martesDesde = function (ms) { return ms + ((2 - new Date(ms).getUTCDay() + 7) % 7) * DIA; };   // primer martes >= ms
+  var martesHasta = function (ms) { return ms - ((new Date(ms).getUTCDay() - 2 + 7) % 7) * DIA; };  // ultimo martes <= ms
+  var h = f(hoy); if (h === null) return null;
+  var via = String(imp.via || '').toUpperCase();
+  if (!via) {
+    var n = String(imp.notes || '');
+    if (/a[eé]re[oa]/i.test(n)) via = 'AEREO';
+    else if (/mar[ií]tim|barco|buque|naviera|contenedor/i.test(n)) via = 'MARITIMO';
+  }
+  var est = String(imp.autorizacion || '').toUpperCase();
+  var llegada = f(imp.etaAduana) || f(imp.etaArica) || f(imp.etaStorage);
+  if (est === 'APROBADA') {
+    var ap = f(imp.autorizacionFecha);
+    if (ap === null) return { nivel: 'ok', urgencia: null, texto: 'aprobada (falta la fecha para controlar los 90 días)' };
+    var vence = ap + 90 * DIA;
+    if (vence < h) return { nivel: 'tarde', urgencia: 'ya', texto: 'VENCIDA el ' + dm(vence) + ': hay que sacar otra' };
+    if (llegada !== null && vence < llegada)
+      return { nivel: 'tarde', urgencia: 'hoy', texto: 'vence el ' + dm(vence) + ', antes de que llegue (' + dm(llegada) + '): ver si hay que sacar otra' };
+    return { nivel: 'ok', urgencia: null, texto: 'aprobada, vale hasta el ' + dm(vence) };
+  }
+  if (est === 'SOLICITADA') return { nivel: 'ok', urgencia: null, texto: 'solicitada, falta que la entreguen' };
+  var sale = f(imp.dateDispatch);
+  if (via === 'AEREO') {
+    if (sale === null) return { nivel: 'dato', urgencia: null, texto: 'sin pedir · falta la fecha de salida para saber hasta cuándo' };
+    var ult = martesHasta(sale - 7 * DIA);
+    if (h < sale - 28 * DIA) return { nivel: 'espera', urgencia: null, texto: 'pedirla a más tardar el martes ' + dm(ult) + ' (sale el ' + dm(sale) + ')' };
+    if (sale < h) return { nivel: 'dato', urgencia: null, texto: 'sin pedir · la fecha de salida (' + dm(sale) + ') ya pasó: actualizar el despacho' };
+    if (h > ult)
+      return { nivel: 'tarde', urgencia: 'ya', texto: 'SIN PEDIR y ya no llega antes de la salida (' + dm(sale) + '): meterla el martes ' + dm(martesDesde(h)) + ' y hablar con la franquicia' };
+    return { nivel: 'pedir', urgencia: martesDesde(h) === ult ? 'ya' : 'hoy',
+      texto: 'PEDIRLA: último martes ' + dm(ult) + ' hasta las 18:00 (sale el ' + dm(sale) + ')' };
+  }
+  if (via === 'MARITIMO') {
+    var ari = f(imp.etaArica);
+    if (sale === null || ari === null) return { nivel: 'dato', urgencia: null, texto: 'sin pedir · faltan la salida y la ETA Arica para saber cuándo (se pide a mitad del viaje)' };
+    var mitad = sale + Math.floor((ari - sale) / DIA / 2) * DIA;
+    var ultM = martesHasta(ari - 7 * DIA);
+    var primero = martesDesde(mitad);
+    if (ari < h) return { nivel: 'dato', urgencia: null, texto: 'sin pedir · la ETA Arica (' + dm(ari) + ') ya pasó: actualizar el despacho' };
+    if (h < mitad) return { nivel: 'espera', urgencia: null, texto: 'no antes del martes ' + dm(primero) + ' (mitad del viaje): si el barco se atrasa, vence' };
+    if (h > ultM) return { nivel: 'tarde', urgencia: 'ya', texto: 'SIN PEDIR y ya no llega antes de Arica (' + dm(ari) + '): meterla el martes ' + dm(martesDesde(h)) };
+    return { nivel: 'pedir', urgencia: martesDesde(h) === ultM ? 'ya' : 'hoy',
+      texto: 'PEDIRLA: el barco va por la mitad · último martes ' + dm(ultM) + ' hasta las 18:00 (llega a Arica el ' + dm(ari) + ')' };
+  }
+  return { nivel: 'dato', urgencia: null, texto: 'sin pedir · marcar si es aéreo o marítimo' };
+}
+// Dia de hoy en el telefono ('AAAA-MM-DD', hora local = Bolivia). Nunca toISOString.
+function _impHoy(ms) {
+  var a = new Date(ms || Date.now());
+  return a.getFullYear() + '-' + ('0' + (a.getMonth() + 1)).slice(-2) + '-' + ('0' + a.getDate()).slice(-2);
+}
+var _IMP_AUT_COLOR = { ok: '#4CAF50', espera: 'var(--text-dim)', pedir: '#FF9800', tarde: '#ef4444', dato: 'var(--text-dim)' };
+
 var ImportsScreen = function ImportsScreen(_ref_imp) {
   var data = _ref_imp.data, setData = _ref_imp.setData;
   var _iTab = useState('despachos'), _iTab2 = _slicedToArray(_iTab, 2), iTab = _iTab2[0], setITab = _iTab2[1];
@@ -21722,7 +21813,7 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
   var _iAiLoad = useState(false), _iAiLoad2 = _slicedToArray(_iAiLoad, 2), iAiLoad = _iAiLoad2[0], setIAiLoad = _iAiLoad2[1];
   var _iAiRes = useState(null), _iAiRes2 = _slicedToArray(_iAiRes, 2), iAiRes = _iAiRes2[0], setIAiRes = _iAiRes2[1];
   var _iAiErr = useState(''), _iAiErr2 = _slicedToArray(_iAiErr, 2), iAiErr = _iAiErr2[0], setIAiErr = _iAiErr2[1];
-  var emptyForm = {clientId:'',season:'',items:'',amount:'',status:'PENDIENTE',dateDispatch:'',etaArica:'',etaAduana:'',etaStorage:'',limiteAduana:'',tributos:'',bultos:'',received:'',notes:''};
+  var emptyForm = {clientId:'',season:'',items:'',amount:'',status:'PENDIENTE',dateDispatch:'',etaArica:'',etaAduana:'',etaStorage:'',limiteAduana:'',tributos:'',bultos:'',received:'',notes:'',via:'',autorizacion:'',autorizacionFecha:''};
   var _iForm = useState(emptyForm), _iForm2 = _slicedToArray(_iForm, 2), iForm = _iForm2[0], setIForm = _iForm2[1];
   var imports = data.imports || [];
   // Abrir el item que pidio un vinculo, la busqueda o una notificacion.
@@ -21756,10 +21847,10 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
     setData(function(d){return Object.assign({},d,{imports:(d.imports||[]).filter(function(x){return x.id!==id;})});});
   };
   var exportCSV = function() {
-    var headers = ['Franquicia','Temporada','Prendas','Monto ($US)','Estado','Despacho','ETA Arica','ETA Aduana','ETA Almacén','Límite Aduana','Tributos Bs','Bultos','Recibido','Observaciones'];
+    var headers = ['Franquicia','Temporada','Prendas','Monto ($US)','Estado','Despacho','ETA Arica','ETA Aduana','ETA Almacén','Límite Aduana','Tributos Bs','Bultos','Recibido','Observaciones','Vía','Autorización previa','Autorización aprobada el'];
     var rows = filtered.map(function(imp){
       var c = allClients.find(function(x){return x.id===imp.clientId;});
-      return [c?(c.businessName||c.name):'',imp.season||'',imp.items||'',imp.amount||'',imp.status||'',imp.dateDispatch||'',imp.etaArica||'',imp.etaAduana||'',imp.etaStorage||'',imp.limiteAduana||'',imp.tributos||'',imp.bultos||'',imp.received||'',(imp.notes||'').replace(/,/g,';')];
+      return [c?(c.businessName||c.name):'',imp.season||'',imp.items||'',imp.amount||'',imp.status||'',imp.dateDispatch||'',imp.etaArica||'',imp.etaAduana||'',imp.etaStorage||'',imp.limiteAduana||'',imp.tributos||'',imp.bultos||'',imp.received||'',(imp.notes||'').replace(/,/g,';'),imp.via||'',imp.autorizacion||'',imp.autorizacionFecha||''];
     });
     var csv = [headers].concat(rows).map(function(r){return r.join(',');}).join('\n');
     try { navigator.clipboard.writeText(csv); alert('CSV copiado al portapapeles'); } catch(e) {}
@@ -21907,7 +21998,7 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
     // Build despachos context from app data
     var dataCtx = 'DESPACHOS REGISTRADOS EN SISTEMA ('+imports.length+'):\n'+(imports.length===0?'(ninguno registrado)':imports.map(function(imp){
       var c = allClients.find(function(x){return x.id===imp.clientId;});
-      return '- '+(c?(c.businessName||c.name):'Sin marca')+' | Temporada:'+imp.season+' | '+imp.items+' prendas | $'+(imp.amount||0)+' USD | Estado:'+imp.status+' | Despacho:'+imp.dateDispatch+(imp.etaArica?' | ETA Arica:'+imp.etaArica:'')+(imp.etaAduana?' | ETA Aduana:'+imp.etaAduana:'')+(imp.etaStorage?' | ETA Almacen:'+imp.etaStorage:'')+(imp.limiteAduana?' | LIMITE EN ADUANA:'+imp.limiteAduana:'')+(imp.tributos?' | Tributos Bs:'+imp.tributos:'')+(imp.bultos?' | Bultos:'+imp.bultos:'')+(imp.received?' | Recibido:'+imp.received:'')+(imp.notes?' | Obs:'+imp.notes:'');
+      return '- '+(c?(c.businessName||c.name):'Sin marca')+' | Temporada:'+imp.season+' | '+imp.items+' prendas | $'+(imp.amount||0)+' USD | Estado:'+imp.status+' | Despacho:'+imp.dateDispatch+(imp.etaArica?' | ETA Arica:'+imp.etaArica:'')+(imp.etaAduana?' | ETA Aduana:'+imp.etaAduana:'')+(imp.etaStorage?' | ETA Almacen:'+imp.etaStorage:'')+(imp.limiteAduana?' | LIMITE EN ADUANA:'+imp.limiteAduana:'')+(imp.tributos?' | Tributos Bs:'+imp.tributos:'')+(imp.bultos?' | Bultos:'+imp.bultos:'')+(imp.received?' | Recibido:'+imp.received:'')+(function(){var _a=_impAutoriz(imp,_impHoy());return _a?' | Autorizacion previa'+(imp.via?' ('+imp.via+')':'')+': '+_a.texto:'';})()+(imp.notes?' | Obs:'+imp.notes:'');
     }).join('\n'));
 
     var systemPrompt = 'Eres asistente de logistica de importacion para Ventura Mall (La Paz, Bolivia). Analiza los despachos del sistema y los correos de logistica disponibles. Genera un REPORTE EJECUTIVO con: ## RESUMEN POR MARCA (estado, montos, ETAs), ## ALERTAS (retrasos, pendientes urgentes detectados en correos), ## CRONOGRAMA (proximas fechas clave), ## ACCIONES INMEDIATAS. USA SOLO datos reales. Sin inventar. Si no hay correos, indica lo que se sabe del sistema.';
@@ -22026,6 +22117,8 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
                 ),
                 _dLim!==null&&React.createElement('div',{style:{fontSize:10,fontWeight:800,color:_impLimiteColor(_dLim),marginBottom:4}},
                   (_dLim<0?'🛑':'⏳')+' Límite en aduana '+imp.limiteAduana+' — '+_impLimiteTexto(_dLim)),
+                (function(){ var _au=_impAutoriz(imp,_impHoy()); return _au&&React.createElement('div',{style:{fontSize:10,fontWeight:_au.urgencia?800:600,color:_IMP_AUT_COLOR[_au.nivel]||'var(--text-dim)',marginBottom:4}},
+                  '🛂 Autorización previa'+(imp.via?' ('+(String(imp.via).toUpperCase()==='MARITIMO'?'marítimo':'aéreo')+')':'')+': '+_au.texto); })(),
                 React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:'4px 12px',fontSize:10,color:'var(--text-dim)'}},
                   React.createElement('span',null,'📦 '+_impNum(imp.items).toLocaleString()+' prendas'),
                   React.createElement('span',null,'💰 $'+_impNum(imp.amount).toLocaleString()),
@@ -22118,6 +22211,17 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧳 Bultos'),React.createElement('input',{placeholder:'Cantidad de bultos',type:'number',value:iForm.bultos,onChange:function(e){setIForm(function(f){return Object.assign({},f,{bultos:e.target.value});})}})),
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧾 Tributos Bs'),React.createElement('input',{placeholder:'Tributos en Bs',type:'number',value:iForm.tributos,onChange:function(e){setIForm(function(f){return Object.assign({},f,{tributos:e.target.value});})}}))
         ),
+        React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8}},
+          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'Vía'),
+            React.createElement('select',{value:iForm.via||'',onChange:function(e){setIForm(function(f){return Object.assign({},f,{via:e.target.value});})}},
+              React.createElement('option',{value:''},'—'),React.createElement('option',{value:'AEREO'},'✈️ Aéreo'),React.createElement('option',{value:'MARITIMO'},'🚢 Marítimo'))),
+          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'#FF9800',fontWeight:700}},'🛂 Autorización previa'),
+            React.createElement('select',{value:iForm.autorizacion||'',onChange:function(e){setIForm(function(f){return Object.assign({},f,{autorizacion:e.target.value});})}},
+              React.createElement('option',{value:''},'Sin pedir'),React.createElement('option',{value:'SOLICITADA'},'Solicitada'),React.createElement('option',{value:'APROBADA'},'Aprobada'))),
+          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'Aprobada el'),React.createElement('input',{type:'date',value:iForm.autorizacionFecha||'',onChange:function(e){setIForm(function(f){return Object.assign({},f,{autorizacionFecha:e.target.value});})}}))
+        ),
+        (function(){ var _au=_impAutoriz(iForm,_impHoy()); return _au&&React.createElement('div',{style:{fontSize:11,color:_IMP_AUT_COLOR[_au.nivel]||'var(--text-dim)'}},'🛂 '+_au.texto); })(),
+        React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)'}},'Solicitud hasta el martes 18:00 → comité el viernes → se entrega lunes o martes. Vale 90 días. Aéreo: antes de la salida. Marítimo: a mitad del viaje, no antes.'),
         React.createElement('textarea',{placeholder:'Observaciones...',value:iForm.notes,onChange:function(e){setIForm(function(f){return Object.assign({},f,{notes:e.target.value});})},style:{minHeight:60}})
       )
     )

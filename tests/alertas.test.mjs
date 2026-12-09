@@ -26,7 +26,7 @@ const i = html.indexOf('window._lbpAlertas = function');
 assert.ok(i > 0, 'no encuentro window._lbpAlertas');
 const win = new Function(
   'var window = {};\n' +
-  ['_impNum', '_impDiasLimite', '_impLimiteTexto'].map(declarada).join('\n') + '\n' +
+  ['_impNum', '_impDiasLimite', '_impLimiteTexto', '_impAutoriz', '_impHoy'].map(declarada).join('\n') + '\n' +
   cuerpo(i) + ';\nreturn window;')();
 
 // ── Ayudantes: hora local siempre (nunca toISOString) ──

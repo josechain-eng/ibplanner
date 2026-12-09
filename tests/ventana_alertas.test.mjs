@@ -29,7 +29,7 @@ const w = html.indexOf('window._lbpAlertas = function');
 assert.ok(w > 0, 'no encuentro window._lbpAlertas');
 const win = new Function(
   'var window = {};\n' +
-  ['_impNum', '_impDiasLimite', '_impLimiteTexto'].map(declarada).join('\n') + '\n' +
+  ['_impNum', '_impDiasLimite', '_impLimiteTexto', '_impAutoriz', '_impHoy'].map(declarada).join('\n') + '\n' +
   cuerpo(w) + ';\nreturn window;')();
 
 const b0 = html.indexOf('alertsVisible && ');
