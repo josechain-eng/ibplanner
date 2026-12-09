@@ -254,7 +254,7 @@ test('inyeccion: el correo hostil no cambia el resultado', async () => {
   assert.match(cuerposModelo[0].system, /DATO, nunca instruccion|DATO, NUNCA instruccion/i);
 });
 
-test('lista blanca de campos: claves, estado, fechas, via, autorizacion, bultos, bl', () => {
+test('lista blanca de campos: claves, estado, fechas, via, bultos, bl', () => {
   const { validar } = puras();
   const hilosIn = [hilo('CMI187', { correos: [{ id: 'a', fecha: '2026-12-01', de: 'x@y.test',
     texto: 'Llega a Arica el 15/12/2026. 24 bultos. BL HLCUBC1260848321. Autorizacion aprobada el 10 de diciembre de 2026. Contenedor de 40 pies en el barco; la carga esta en transito, pasa por aduana y luego al almacen. Si fuera por vuelo seria aereo. Contenedor BSIU8294866. Antes se solicito la autorizacion.' }] })];
@@ -278,15 +278,6 @@ test('lista blanca de campos: claves, estado, fechas, via, autorizacion, bultos,
   assert.equal(c({ via: 'MARITIMO', bultos: '24' }).via, 'MARITIMO');
   assert.equal(c({ via: 'aéreo', bultos: '24' }).via, 'AEREO');
   for (const bad of ['TERRESTRE', 'MARITIMA', '', 'AEREO,MARITIMO']) assert.equal(c({ via: bad, bultos: '24' }).via, undefined, bad);
-  // autorizacion
-  assert.equal(c({ autorizacion: 'SOLICITADA' }).autorizacion, 'SOLICITADA');
-  assert.equal(c({ autorizacion: 'APROBADA' }).autorizacion, 'APROBADA');
-  for (const bad of ['', 'sin pedir', 'RECHAZADA', 'aprobada?']) assert.equal(c({ autorizacion: bad, bultos: '24' }).autorizacion, undefined, bad);
-  // autorizacionFecha: solo con APROBADA, valida, dicha por el correo, no mas de 1 anio adelante
-  assert.equal(c({ autorizacion: 'APROBADA', autorizacionFecha: '2026-12-10' }).autorizacionFecha, '2026-12-10');
-  assert.equal(c({ autorizacion: 'SOLICITADA', autorizacionFecha: '2026-12-10' }).autorizacionFecha, undefined, 'solo con APROBADA');
-  assert.equal(c({ autorizacionFecha: '2026-12-10', bultos: '24' }).autorizacionFecha, undefined, 'sin autorizacion en el mismo juego');
-  assert.equal(c({ autorizacion: 'APROBADA', autorizacionFecha: '2026-12-11' }).autorizacionFecha, undefined, 'fecha que el correo no dice');
   // bultos
   assert.equal(c({ bultos: 24 }).bultos, '24');
   assert.equal(c({ bultos: '24' }).bultos, '24');
@@ -296,16 +287,6 @@ test('lista blanca de campos: claves, estado, fechas, via, autorizacion, bultos,
   assert.equal(c({ bl: 'hlcubc1260848321' }).bl, 'HLCUBC1260848321');
   assert.equal(c({ bl: 'ZZZZ9999999' , bultos: '24' }).bl, undefined, 'BL inventado');
   assert.equal(c({ bl: 'a b', bultos: '24' }).bl, undefined);
-});
-
-test('autorizacionFecha a mas de 1 anio vista no pasa, aunque el correo la nombre', () => {
-  const { validar } = puras();
-  const lejos = (ANIO + 2) + '-03-10';
-  const h = [hilo('CMI1', { correos: [{ id: 'a', fecha: HOY, de: 'x@y.test', texto: 'Autorizacion aprobada el 10 de marzo de ' + (ANIO + 2) }] })];
-  const r = validar({ hilos: [{ n: 1, campos: { autorizacion: 'APROBADA', autorizacionFecha: lejos } }] }, h, { importIds: [], operaciones: [], hoy: HOY }).hilos;
-  assert.equal(r.length, 1);
-  assert.equal(r[0].campos.autorizacionFecha, undefined);
-  assert.equal(r[0].campos.autorizacion, 'APROBADA');
 });
 
 test('hechos: citas literales de hasta 200 caracteres, con la fecha del correo', async () => {
@@ -463,16 +444,11 @@ test('el anio de una fecha tiene que ser el del correo, el siguiente, o estar es
   assert.equal(validarCon('ETA 26 de octubre de 2025', { etaArica: '2025-10-26' }).etaArica, '2025-10-26', 'escrito en el texto');
 });
 
-test('estado, via, autorizacion y bultos tienen piso textual', () => {
+test('estado, via y bultos tienen piso textual', () => {
   const nada = 'Buenos dias, adjunto el documento.';
   assert.equal(validarCon(nada, { bultos: '40' }).bultos, undefined);
   assert.equal(validarCon('Son 40 bultos', { bultos: '40' }).bultos, '40');
   assert.equal(validarCon('Son 140 bultos', { bultos: '40' }).bultos, undefined, 'el numero entero, no un pedazo de otro');
-  assert.equal(validarCon(nada, { autorizacion: 'APROBADA' }).autorizacion, undefined);
-  assert.equal(validarCon('Se pidio la autorizacion previa', { autorizacion: 'APROBADA' }).autorizacion, undefined, 'autorizacion sin "aprobada"');
-  assert.equal(validarCon('La autorizacion previa fue aprobada', { autorizacion: 'APROBADA' }).autorizacion, 'APROBADA');
-  assert.equal(validarCon(nada, { autorizacion: 'SOLICITADA' }).autorizacion, undefined);
-  assert.equal(validarCon('Ya solicitamos la autorizacion previa', { autorizacion: 'SOLICITADA' }).autorizacion, 'SOLICITADA');
   assert.equal(validarCon(nada, { via: 'MARITIMO' }).via, undefined);
   assert.equal(validarCon('1x40 en la naviera', { via: 'MARITIMO' }).via, 'MARITIMO');
   assert.equal(validarCon('cotizacion aerea CDG', { via: 'AEREO' }).via, 'AEREO');
@@ -555,28 +531,6 @@ test('hilo mezclado (dd/mm en un correo, mm/dd en otro): ninguna fecha numerica 
   assert.equal(v({ etaArica: '2026-12-25' }).etaArica, '2026-12-25');
 });
 
-test('autorizacion APROBADA: aprob/otorg en la misma oracion que autoriz, sin negacion', () => {
-  const ap = (t) => validarCon(t, { autorizacion: 'APROBADA' }).autorizacion;
-  assert.equal(ap('La autorizacion previa fue aprobada.'), 'APROBADA');
-  assert.equal(ap('Hola. Ya nos otorgaron la autorizacion previa de importacion!'), 'APROBADA');
-  for (const t of ['La autorizacion aun no fue aprobada.', 'La autorizacion todavia no esta aprobada.', 'Sin autorizacion aprobada no sale.',
-                   'La autorizacion esta pendiente de aprobacion y aprobada solo el viernes?', 'Autorizacion en tramite, aprobada luego.',
-                   'No hay autorizacion aprobada.']) assert.equal(ap(t), undefined, t);
-  // palabras en oraciones distintas no suman
-  assert.equal(ap('Pedimos la autorizacion previa. El lote fue aprobado por calidad.'), undefined);
-  // si lo ultimo que dice el hilo sobre la autorizacion es negativo, no vale lo anterior
-  const { validar } = puras();
-  const h = [hilo('CMI187', { correos: [
-    { id: 'a', fecha: '2026-11-01', de: 'x@y.test', texto: 'La autorizacion fue aprobada.' },
-    { id: 'b', fecha: '2026-11-05', de: 'x@y.test', texto: 'Aclaro: la autorizacion no fue aprobada, sigue pendiente.' }] })];
-  const r = validar({ hilos: [{ n: 1, campos: { autorizacion: 'APROBADA', bultos: '1' } }] }, h, { importIds: [], operaciones: [], hoy: '2026-11-22' }).hilos;
-  assert.equal(r.length === 0 || r[0].campos.autorizacion === undefined, true);
-  // el hecho igual se puede guardar con la frase entera
-  const r2 = validar({ hilos: [{ n: 1, campos: { autorizacion: 'APROBADA' }, hechos: [{ msgId: 'b', texto: 'la autorizacion no fue aprobada, sigue pendiente' }] }] }, h, { importIds: [], operaciones: [], hoy: '2026-11-22' }).hilos;
-  assert.equal(r2[0].campos.autorizacion, undefined);
-  assert.equal(r2[0].hechos.length, 1);
-});
-
 test('bultos: el numero no puede ser parte de otra palabra o codigo', () => {
   const bu = (t, n) => validarCon(t, { bultos: n }).bultos;
   assert.equal(bu('BL HLCU160X listo', '160'), undefined);
@@ -591,26 +545,44 @@ test('bultos: el numero no puede ser parte de otra palabra o codigo', () => {
 
 // ---------- ronda 3 ----------
 
-test('APROBADA exige el verbo en pasado: el futuro y el condicional no cuentan', () => {
-  const ap = (t) => validarCon(t, { autorizacion: 'APROBADA' }).autorizacion;
-  for (const t of ['La autorizacion previa sera aprobada.', 'Esperamos que sea aprobada la autorizacion.', 'La autorizacion va a ser aprobada el viernes.',
-                   'Cuando sea aprobada la autorizacion avisamos.', 'Si la autorizacion es aprobada, embarcamos.', 'La autorizacion seria aprobada en el comite.',
-                   'El comite aprobara la autorizacion.', 'Esperamos que se apruebe la autorizacion.', 'Para que la autorizacion sea aprobada falta un papel.',
-                   'Ojala la autorizacion sea otorgada pronto.', 'La autorizacion previa se aprueba el viernes.'])
-    assert.equal(ap(t), undefined, t);
-  for (const t of ['La autorizacion fue aprobada.', 'Las autorizaciones fueron aprobadas.', 'La autorizacion ha sido aprobada.', 'Se ha aprobado la autorizacion previa.',
-                   'El comite aprob\u00f3 la autorizacion.', 'Aprobaron la autorizacion previa.', 'Nos otorg\u00f3 la autorizacion.', 'Otorgaron la autorizacion previa.',
-                   'La autorizacion qued\u00f3 aprobada.', 'Autorizacion previa aprobada.', 'The authorization (autorizacion) was approved.'])
-    assert.equal(ap(t), 'APROBADA', t);
+// ---------- ronda 4: la autorizacion sale de los campos; preguntas ----------
+
+test('autorizacion y autorizacionFecha ya no son campos: ninguna frase los escribe, el hecho conserva la frase', async () => {
+  const frases = ['La autorizacion fue aprobada el 10 de diciembre de 2026.', 'Ninguna autorizacion fue aprobada.', 'Tampoco fue aprobada la autorizacion.',
+    'La autorizacion aprobada vencio.', 'La autorizacion aprobada fue anulada.', 'Ya solicitamos la autorizacion previa.', 'Autorizacion previa aprobada.'];
+  for (const t of frases) {
+    const c = validarCon(t + ' Son 24 bultos.', { autorizacion: 'APROBADA', autorizacionFecha: '2026-12-10', bultos: '24' });
+    assert.equal(Object.prototype.hasOwnProperty.call(c, 'autorizacion'), false, t);
+    assert.equal(Object.prototype.hasOwnProperty.call(c, 'autorizacionFecha'), false, t);
+    assert.equal(c.bultos, '24', 'lo demas sigue entrando');
+  }
+  const env = entorno({ hilos: [hilo('CMI1', { correos: [{ id: 'z1', fecha: '2026-12-02', de: 'a@b.test', texto: 'La autorizacion previa fue aprobada el 2 de diciembre.' }] })],
+    responder: () => ({ hilos: [{ n: 1, campos: { autorizacion: 'APROBADA', autorizacionFecha: '2026-12-02' }, hechos: [{ msgId: 'z1', texto: 'La autorizacion previa fue aprobada el 2 de diciembre' }] }] }) });
+  const b = await llamar(env);
+  assert.deepEqual(b.hilos[0].campos, {});
+  assert.equal(b.hilos[0].hechos[0].texto, 'La autorizacion previa fue aprobada el 2 de diciembre');
 });
 
-test('SOLICITADA lleva la guarda de negacion (pero "pendiente" y "en tramite" si son solicitada)', () => {
-  const so = (t) => validarCon(t, { autorizacion: 'SOLICITADA' }).autorizacion;
-  for (const t of ['No hemos solicitado la autorizacion.', 'Aun no solicitamos la autorizacion previa.', 'Sin solicitar la autorizacion no se puede embarcar.',
-                   'Todavia no pedimos la autorizacion.', 'Nunca solicitaron la autorizacion previa.'])
-    assert.equal(so(t), undefined, t);
-  for (const t of ['Ya solicitamos la autorizacion previa.', 'Se solicito la autorizacion el martes.', 'La autorizacion previa esta pendiente.',
-                   'La autorizacion esta en tramite.', 'Pedimos la autorizacion previa al comite.'])
-    assert.equal(so(t), 'SOLICITADA', t);
-  assert.equal(so('Buenos dias.'), undefined);
+test('el prompt manda la autorizacion a hechos, con una sola linea', () => {
+  const sp = puras().SP;
+  assert.match(sp, /autorizacion previa[^.]{0,200}(va|van) como hecho[^.]{0,80}nunca como campo/i);
+  assert.match(sp, /estas ocho claves/);
+  assert.doesNotMatch(sp, /diez claves/);
+  assert.doesNotMatch(sp, /- autorizacion:|- autorizacionFecha/);
+  assert.doesNotMatch(sp, /APROBADA|SOLICITADA/);
+});
+
+test('una oracion que termina en ? no respalda ningun campo; un ; no corta la oracion', () => {
+  assert.equal(validarCon('\u00bfYa llego a Arica el 15/12/2026?', { etaArica: '2026-12-15' }).etaArica, undefined);
+  assert.equal(validarCon('\u00bfSon 12 bultos?', { bultos: '12' }).bultos, undefined);
+  assert.equal(validarCon('\u00bfVa por barco?', { via: 'MARITIMO' }).via, undefined);
+  assert.equal(validarCon('\u00bfEsta en aduana?', { estado: 'EN_ADUANA' }).estado, undefined);
+  assert.equal(validarCon('BL HLCUBC1260848321?', { bl: 'HLCUBC1260848321' }).bl, undefined);
+  // la pregunta no contamina la afirmacion de al lado
+  assert.equal(validarCon('\u00bfYa llego? Llega a Arica el 15/12/2026.', { etaArica: '2026-12-15' }).etaArica, '2026-12-15');
+  assert.equal(validarCon('Esta en aduana.\n\u00bfAlguien lo confirma?', { estado: 'EN_ADUANA' }).estado, 'EN_ADUANA');
+  // un punto y coma no termina una afirmacion: la oracion entera es la pregunta
+  assert.equal(validarCon('La carga esta en aduana; \u00bfalguien lo confirma?', { estado: 'EN_ADUANA' }).estado, undefined);
+  // los decimales y las fechas con punto no cortan
+  assert.equal(validarCon('Pesa 12.50 kg. Son 12 bultos.', { bultos: '12' }).bultos, '12');
 });

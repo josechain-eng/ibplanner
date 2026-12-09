@@ -2158,8 +2158,8 @@ function _campValidar(parsed, ctx) {
 // Todo lo que sale del modelo se trata como NO CONFIABLE: el texto de los
 // correos es de terceros y puede traer instrucciones. La lista blanca de
 // _duValidar es la defensa real; el prompt es solo la primera linea.
-const DU_CAMPOS = ['estado', 'etaArica', 'etaAduana', 'etaStorage', 'limiteAduana', 'bultos', 'bl', 'via', 'autorizacion', 'autorizacionFecha'];
-const DU_FECHAS = ['etaArica', 'etaAduana', 'etaStorage', 'limiteAduana', 'autorizacionFecha'];
+const DU_CAMPOS = ['estado', 'etaArica', 'etaAduana', 'etaStorage', 'limiteAduana', 'bultos', 'bl', 'via'];
+const DU_FECHAS = ['etaArica', 'etaAduana', 'etaStorage', 'limiteAduana'];
 // Un correo nunca marca RECIBIDO (es un hecho fisico que confirma Pepe) ni CANCELADO.
 const DU_ESTADOS = ['EN_TR\u00c1NSITO', 'EN_ADUANA', 'EN_ALMAC\u00c9N'];
 const DU_MAX_CORREOS = 6;      // los mas nuevos de cada hilo
@@ -2191,7 +2191,7 @@ const DU_SP = 'Eres el lector de correos de logistica de importacion de LB Plann
   'documentos, cobranza, autorizacion, aduana, retraso. Indica el msgId del correo del que la copiaste. No resumas, no traduzcas, no parafrasees. ' +
   'El sistema verifica que la cita exista en ese correo y descarta la que no. Si no hay novedad, devuelve [].\n' +
   '2) campos = ESCRITURAS en la ficha del despacho. Un campo solo entra si el correo lo dice EXPLICITAMENTE y sin ambiguedad. ' +
-  'Ante la duda: es un hecho, no un campo. "El barco esta llegando" es un hecho, no una etaArica. Solo puedes usar estas diez claves, ninguna otra:\n' +
+  'Ante la duda: es un hecho, no un campo. "El barco esta llegando" es un hecho, no una etaArica. Solo puedes usar estas ocho claves, ninguna otra:\n' +
   '- estado: EN_TRANSITO, EN_ADUANA o EN_ALMACEN, solo si el correo dice con claridad donde esta la carga ahora. Nunca RECIBIDO ni entregado: eso lo confirma una persona.\n' +
   '- etaArica (AAAA-MM-DD): fecha estimada de LLEGADA de la carga a Arica. ES EL CAMPO QUE MAS IMPORTA: sin el, la regla de autorizacion previa maritima no puede decidir nada. ' +
   'Si el correo la dice, extraela. Pero la fecha de zarpe, salida, embarque o ETD NO es etaArica: "zarpe estimado 20/10" no es una llegada.\n' +
@@ -2202,12 +2202,7 @@ const DU_SP = 'Eres el lector de correos de logistica de importacion de LB Plann
   '- bultos: numero entero, el total de bultos del embarque si el correo lo da. Contenedores, cajas sueltas de una parte o pesos no son bultos.\n' +
   '- bl: numero del conocimiento de embarque (BL), copiado tal cual esta escrito. No es el numero de contenedor (4 letras + 7 digitos), ni el MTD, ni la guia aerea; en una tabla sin etiquetas, si dudas cual es el BL, no lo pongas.\n' +
   '- via: AEREO o MARITIMO, solo si el correo lo dice o lo muestra sin ambiguedad (barco, naviera, contenedor de 20 o 40 pies es MARITIMO; vuelo o guia aerea es AEREO).\n' +
-  '- autorizacion: SOLICITADA si el correo dice que la autorizacion previa de importacion ya se pidio y se espera respuesta; APROBADA si dice que ya fue aprobada u otorgada. ' +
-  'Si no dice ninguna de las dos, no pongas la clave.\n' +
-  '- autorizacionFecha (AAAA-MM-DD): fecha en que el correo dice que se APROBO la autorizacion, y solo junto a autorizacion=APROBADA. ' +
-  'ATENCION: estos tres (via, autorizacion, autorizacionFecha) alimentan una regla legal: la autorizacion vale 90 dias desde su fecha, y una fecha mal leida ' +
-  'corre esos 90 dias y deja a Pepe sin autorizacion en la aduana. No confundas la fecha de solicitud, ni la del comite, ni la de entrega del documento con la de aprobacion. ' +
-  'Ante cualquier duda, no la pongas.\n' +
+  '- La autorizacion previa de importacion (pedida, aprobada, su fecha, vencida, rechazada, en tramite) NO tiene campo: lo que el correo diga sobre la autorizacion previa va como hecho, con su cita, nunca como campo.\n' +
   'Fechas: AAAA-MM-DD. En Bolivia se escribe dia/mes (15/12 es 15 de diciembre), pero hay correos de navieras con fechas mm/dd/aaaa (por ejemplo 10/18/2026). ' +
   'Si en el mismo correo algun componente supera 12 en la posicion del mes, ese correo usa mm/dd (11/07/2026 junto a 10/18/2026 es el 7 de noviembre). ' +
   'Si la fecha numerica es ambigua (ambos numeros <= 12) y nada mas en el correo la aclara, omite el campo y deja el hecho. ' +
@@ -2361,31 +2356,10 @@ function _duCita(texto, cita) {
   return texto.slice(mapa[idx], fin + 1).replace(/\s+/g, ' ').trim();
 }
 
-// La autorizacion es la de consecuencia legal (APROBADA corre los 90 dias). Se mira la
-// ULTIMA oracion del hilo (de lo mas viejo a lo mas nuevo) que habla del tema; el verbo
-// y la negacion se juzgan en esa MISMA oracion. Lista cerrada de formas: si una forma
-// queda afuera, el campo no se escribe y el hecho conserva la frase.
-function _duUltimaOracion(h, habla) {
-  let ultima = null;
-  h.correos.forEach(function (c) {
-    String(c.texto).split(/[.!?;\n]+/).map(_duNorm).forEach(function (o) {
-      if (/autoriz/.test(o) && habla.test(o)) ultima = o;
-    });
-  });
-  return ultima;
-}
-// Participio (autorizacion aprobada) o pasado finito, y sin futuro, condicional ni deseo.
-const DU_APROB_PASADO = /\baprobad[oa]s?\b|\botorgad[oa]s?\b|\bconcedid[oa]s?\b|\bapproved\b|\bgranted\b|\baprobo\b|\baprobaron\b|\botorgo\b|\botorgaron\b|\bconcedio\b|\bconcedieron\b/;
-const DU_NO_PASADO = /\b(sera|seran|seria|serian|sea|sean|fuera|fuese|va a|van a|vaya|ira|podra|debera|deberia|esperamos|espero|esperar|espera|esperando|aguardamos|aguardando|ojala|cuando|si|para que|hasta que|en cuanto|una vez que|apenas|falta|faltan|aun no|todavia)\b/;
-const DU_NEGACION = /\b(no|sin|pendiente|not|pending|nunca)\b|en tramite|todavia|aun no/;
-function _duAprobadaSinNegar(h) {
-  const o = _duUltimaOracion(h, /aprob|otorg|approv|concedi|granted/);
-  return !!o && DU_APROB_PASADO.test(o) && !DU_NO_PASADO.test(o) && !DU_NEGACION.test(o);
-}
-// SOLICITADA: la oracion habla de pedirla y no la niega. Pendiente o en tramite SI son solicitada.
-function _duSolicitadaSinNegar(h) {
-  const o = _duUltimaOracion(h, /solicit|pedi|request|tramit|pendiente|pending|ingres/);
-  return !!o && !/\b(no|sin|nunca|not)\b|todavia no|aun no/.test(o);
+// Quita las oraciones que terminan en ? (una pregunta no afirma nada). Una oracion
+// termina en . ! ? seguido de espacio, o en salto de linea; el ; NO la termina.
+function _duAfirmaciones(texto) {
+  return String(texto == null ? '' : texto).split(/(?<=[.!?])\s+|\n+/).filter(function (o) { return !/\?\s*$/.test(o); }).join('\n');
 }
 
 function _duIMPSinAnio(ref) { return /^(?:VBR-)?IMP[- ]?\d+$/i.test(String(ref || '').trim()); }
@@ -2407,7 +2381,8 @@ function _duValidar(salida, hilosIn, ctx) {
     if (vistos.has(r.n)) return;
     vistos.add(r.n);
     const h = hilos[r.n - 1];
-    const corpus = h.asunto + '\n' + h.correos.map(function (c) { return c.texto; }).join('\n');
+    // Los campos solo se respaldan con afirmaciones: una oracion que termina en ? no cuenta.
+    const corpus = _duAfirmaciones(h.asunto) + '\n' + h.correos.map(function (c) { return _duAfirmaciones(c.texto); }).join('\n');
     const ncorp = _duNorm(corpus);
     // hechos: citas literales; la fecha sale del correo, nunca del modelo
     const porId = new Map();
@@ -2446,7 +2421,6 @@ function _duValidar(salida, hilosIn, ctx) {
       if (f.y < hoy.y - 2 || f.y > hoy.y + 3) return;
       if (!_duAnioRespaldado(f.y, h, corpus)) return;
       if (!_duFechaEnTexto(v, corpus)) return;
-      if (k === 'autorizacionFecha' && f.dias > hoy.dias + 365) return;
       campos[k] = v;
     });
     let b = get('bultos');
@@ -2462,11 +2436,6 @@ function _duValidar(salida, hilosIn, ctx) {
                         MARITIMO: /maritim|naviera|contenedor|container|barco|buque|vessel|\bbl\b|\b(?:20|40)\s*['"]|\bx\s*(?:20|40)\b|\b(?:20|40)\s*(?:hc|pies|ft)\b/ };
       if ((v === 'AEREO' || v === 'MARITIMO') && pisoVia[v].test(ncorp)) campos.via = v;
     }
-    const aut = get('autorizacion');
-    // piso textual: la palabra autoriz* tiene que estar; APROBADA ademas pide aprobada/otorgada
-    if ((aut === 'SOLICITADA' && _duSolicitadaSinNegar(h)) || (aut === 'APROBADA' && _duAprobadaSinNegar(h))) campos.autorizacion = aut;
-    // la fecha de aprobacion solo viaja con APROBADA: sin eso no se pueden controlar los 90 dias
-    if (campos.autorizacion !== 'APROBADA') delete campos.autorizacionFecha;
     // vinculo: con codigo real, IMP con anio, un solo candidato, importId existente, con evidencia
     let vinculo = null;
     const vin = r.vinculo;
