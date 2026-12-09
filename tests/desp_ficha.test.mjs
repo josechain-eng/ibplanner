@@ -1063,3 +1063,32 @@ test('A5: la pestana Resumen pinta el rotulo, el desglose y el aviso de no sumar
   assert.ok(/380\.000/.test(junto) && /32\.000/.test(junto), 'la pantalla no muestra aduana y otros por separado: ' + junto);
   assert.ok(!t.includes('Tributos'), 'sigue el rotulo «Tributos» sobre el total con otros gastos');
 });
+
+// ---------------------------------------------------------------------------
+// A9: un null en la lista tiraba la pantalla entera (la app queda en blanco)
+// ---------------------------------------------------------------------------
+// `_despPantalla` es la puerta de entrada y hacia `imp.clientId` / `x.id` sin guarda, en el
+// cuerpo del render y sin try/catch, y en la app NO hay ningun ErrorBoundary. No se encontro
+// un camino alcanzable (el merge filtra `i && i.id`), pero el resto del modulo SI filtra nulos:
+// esta era la unica puerta sin guarda. Medido el 9-dic-2026.
+test('A9: la pantalla no se cae con nulos ni con listas que no son listas', () => {
+  const bueno = imp({ id: 'imp_b', clientId: 'cl_boss' });
+  const casos = [
+    ['null en imports', { imports: [null, bueno], clients }],
+    ['undefined en imports', { imports: [bueno, undefined], clients }],
+    ['un string en imports', { imports: ['x', bueno], clients }],
+    ['null en clients', { imports: [bueno], clients: [null].concat(clients) }],
+    ['imports no es lista', { imports: 'x', clients }],
+    ['clients no es lista', { imports: [bueno], clients: {} }],
+    ['sin nada', {}],
+    ['data null', null],
+  ];
+  for (const [que, d] of casos) {
+    const P = win._despPantalla(d, fondos(), AHORA, {});   // sin try/catch: si tira, la prueba cae
+    assert.ok(P && Array.isArray(P.lista), que + ': no devolvio una pantalla usable');
+  }
+  // y con los nulos filtrados el despacho bueno sigue estando
+  const P = win._despPantalla({ imports: [null, bueno, 'x'], clients: [null].concat(clients) }, fondos(), AHORA, {});
+  assert.deepEqual(P.lista.map((x) => x.imp.id), ['imp_b']);
+  assert.deepEqual(Object.keys(P.resumen), ['Boss'], 'el nulo se colo como una marca fantasma en el resumen');
+});

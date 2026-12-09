@@ -3612,8 +3612,12 @@ window._despCsv = function(lista, clients, fondos, ahoraMs){
 // un despacho y las propiedades del campo de tributos. Asi los fondos entran por UN solo lugar.
 window._despPantalla = function(data, fondos, ahoraMs, filtro){
   var d = (data && typeof data === 'object') ? data : {};
-  var imports = d.imports || [];
-  var clients = d.clients || [];
+  // La puerta de entrada de la pantalla. Un null en la lista tiraba un TypeError en el cuerpo
+  // del render, y no hay ningun ErrorBoundary en la app: la pantalla entera quedaba en blanco.
+  // El resto del modulo ya filtraba nulos; esta era la unica puerta sin guarda (9-dic-2026).
+  var objetos = function(x){ return (Array.isArray(x) ? x : []).filter(function(y){ return y && typeof y === 'object'; }); };
+  var imports = objetos(d.imports);
+  var clients = objetos(d.clients);
   var f = (filtro && typeof filtro === 'object') ? filtro : {};
   var porMarca = (typeof f.marca === 'string') ? f.marca.toLowerCase() : '';
   var bs = window._despBs;
