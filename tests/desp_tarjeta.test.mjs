@@ -21,7 +21,7 @@ const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const win = {};
 for (const n of ['_despFecha', '_despHoyMs', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
-  '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
+  '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch']) {
   new Function('window', '_impAutoriz', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz);
 }
 const BLOQUE = corte('var DespachosCorreo = function DespachosCorreo(props) {', '\n};\n');
@@ -40,8 +40,8 @@ function render(data, estados, extra) {
   const cola = estados.slice();
   const stub = { createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(Infinity) }) };
   const useState = (ini) => { const v = cola.length ? cola.shift() : ini; return [v === undefined ? ini : v, () => {}]; };
-  const Comp = new Function('React', 'useState', 'useEffect', 'window', 'localStorage', 'fetch', '_impHoy', BLOQUE + '\nreturn DespachosCorreo;')(
-    stub, useState, () => {}, win, { getItem: () => '' }, () => {}, _impHoy);
+  const Comp = new Function('React', 'useState', 'useEffect', 'useMemo', 'window', 'localStorage', 'fetch', '_impHoy', BLOQUE + '\nreturn DespachosCorreo;')(
+    stub, useState, () => {}, (f) => f(), win, { getItem: () => '' }, () => {}, _impHoy);
   return Comp(Object.assign({ data, setData: () => {}, hoy: HOY }, extra || {}));
 }
 const nodos = (n, out = []) => { if (n && typeof n === 'object') { out.push(n); (n.kids || []).forEach(k => nodos(k, out)); } return out; };
@@ -154,12 +154,15 @@ test('el conflicto muestra el aviso que nombra los DOS codigos y ofrece confirma
   const v = win._despVista(it[0], d, HOY);
   assert.equal(v.conflicto, true);
   assert.equal(v.puedeForzar, true);
-  const t = textos(render(d, ['', it, '', null])).join('\n');
-  assert.ok(t.includes('CMI100') && t.includes('CMI187'), 'el aviso no nombra los dos codigos: ' + t);
-  assert.ok(t.includes('no se escribió nada'), 'no dice que no se aplico nada');
+  const avisos = textos(render(d, ['', it, '', null])).filter(x => x.startsWith('⚠ '));
+  assert.equal(avisos.length, 1, JSON.stringify(avisos));
+  assert.ok(avisos[0].includes('CMI100') && avisos[0].includes('CMI187'), 'el AVISO no nombra los dos codigos: ' + avisos[0]);
+  assert.ok(avisos[0].includes('no se escribió nada'), 'no dice que no se aplico nada');
   const forzar = nodos(render(d, ['', it, '', null])).filter(n => n.type === 'input' && String(n.props.onChange).includes('forzar'));
   assert.equal(forzar.length, 1, 'falta el control para confirmar el vinculo');
   assert.equal(forzar[0].props.checked, false, 'forzar no puede nacer tildado');
+  const etiqueta = nodos(render(d, ['', it, '', null])).filter(n => n.type === 'label')[0];
+  assert.deepEqual(etiqueta.kids.filter(k => typeof k === 'string'), ['Confirmo que este despacho es el embarque CMI187 (fija el vínculo)']);
 });
 
 test('forzarEmbarque nace SOLO del acto explicito: nunca de un valor por defecto ni del servidor', () => {
@@ -293,7 +296,7 @@ test('guardar solo la lista dejaria volver el recorte: con las lapidas, no vuelv
 });
 
 test('el componente guarda con _despPatch sobre prev, y no solo la lista', () => {
-  assert.ok(/setData\(function\(prev\)\{\s*return window\._despPatch\(prev,\s*window\._despGuardar\(prev,\s*items,\s*hoy\)\.patch\);\s*\}\)/.test(BLOQUE));
+  assert.ok(/setData\(function\(prev\)\{\s*return window\._despPatch\(prev,\s*window\._despGuardar\(prev,\s*calc\.pend,\s*hoy\)\.patch\);\s*\}\)/.test(BLOQUE));
   const parche = corte('window._despPatch = function', '\n};\n');
   for (const k of ['imports', 'despachoHechos', '_deletedIds']) assert.ok(parche.includes(k + ':patch.' + k), k);
 });
@@ -333,17 +336,20 @@ test('se monta en el Home despues de la tarjeta de campanas/propuestas y sin JSX
 // ---------- 9. el componente por dentro: efectos, clics y lo que escribe ----------
 // Monta con hooks de mentira que REGISTRAN: cada setter anota (indice del estado, valor) y los
 // efectos se guardan para correrlos a mano.
-function montar(data, estados, { url = 'https://w.test', key = 'k 1', respuesta, falla } = {}) {
-  const cola = estados.slice(), sets = [], efectos = [], fetches = [], setDatas = [];
-  let n = 0;
+function montar(data, estados, { url = 'https://w.test', key = 'k 1', respuesta, falla, hoy = HOY } = {}) {
+  const cola = estados.slice(), sets = [], efectos = [], fetches = [], setDatas = [], vals = [], memo = [];
+  let n = 0, mm = 0, vistas = 0;
   const stub = { createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(Infinity) }) };
-  const useState = (ini) => { const k = n++; const v = cola.length ? cola.shift() : ini; return [v === undefined ? ini : v, (x) => sets.push([k, x])]; };
-  const w = Object.assign(Object.create(win), { LBP_WORKER_URL: url });
+  const useState = (ini) => { const k = n++; if (!(k in vals)) { const v = cola.length ? cola.shift() : ini; vals[k] = v === undefined ? ini : v; } return [vals[k], (x) => sets.push([k, x])]; };
+  const useMemo = (f, deps) => { const k = mm++; const m = memo[k]; if (m && m.deps.length === deps.length && m.deps.every((x, i) => x === deps[i])) return m.val; const val = f(); memo[k] = { deps, val }; return val; };
+  const w = Object.assign(Object.create(win), { LBP_WORKER_URL: url, _despVista: (...a) => { vistas++; return win._despVista(...a); } });
   const fetchStub = (u) => { fetches.push(u); return falla ? Promise.reject(new Error('x')) : Promise.resolve({ json: () => Promise.resolve(respuesta) }); };
-  const Comp = new Function('React', 'useState', 'useEffect', 'window', 'localStorage', 'fetch', '_impHoy', BLOQUE + '\nreturn DespachosCorreo;')(
-    stub, useState, (f) => efectos.push(f), w, { getItem: () => key }, fetchStub, _impHoy);
-  const arbol = Comp({ data, setData: (f) => setDatas.push(f), hoy: HOY });
-  return { arbol, sets, efectos, fetches, setDatas };
+  const Comp = new Function('React', 'useState', 'useEffect', 'useMemo', 'window', 'localStorage', 'fetch', '_impHoy', BLOQUE + '\nreturn DespachosCorreo;')(
+    stub, useState, (f) => efectos.push(f), useMemo, w, { getItem: () => key }, fetchStub, _impHoy);
+  const m = { sets, efectos, fetches, setDatas, vistas: () => vistas };
+  m.rerender = (d2) => { n = 0; mm = 0; m.arbol = Comp({ data: d2, setData: (f) => setDatas.push(f), hoy }); return m.arbol; };
+  m.rerender(data);
+  return m;
 }
 const espera = () => new Promise(r => setTimeout(r, 0));
 
@@ -354,8 +360,15 @@ test('al abrir, trae /despacho-updates con la clave codificada y sin refresh', a
   m.efectos[0]();
   await espera();
   assert.deepEqual(m.fetches, ['https://w.test/despacho-updates?key=k%201']);
-  const items = m.sets.filter(x => x[0] === 1).map(x => x[1]);
-  assert.deepEqual(items, [win._despItems(res(hilo()), d, HOY)]);
+  const sets1 = m.sets.filter(x => x[0] === 1);
+  assert.equal(sets1.length, 1);
+  const items = sets1[0][1](null);          // el valor que queda en el estado al llegar la respuesta
+  assert.equal(items.length, 1);
+  assert.equal(items[0].ref, 'CMI187');
+  assert.equal(items[0].importId, 'imp_1');
+  assert.deepEqual(items[0].campos, { etaArica: '2026-12-20' });
+  assert.equal(items[0].incluir, true);
+  assert.equal(items[0].forzar, false);
   assert.deepEqual(m.sets.filter(x => x[0] === 0).map(x => x[1]), ['cargando', '']);
   assert.deepEqual(m.sets.filter(x => x[0] === 2).map(x => x[1]), [''], 'borra el error al empezar');
 });
@@ -371,15 +384,19 @@ test('sin Worker URL o sin clave no pregunta a nadie y no deja la tarjeta cargan
 });
 
 test('un error del servidor o de red se muestra y borra las propuestas', async () => {
-  const casos = [[{ error: 'Key no valida', hilos: [] }, 'Key no valida'], [null, 'No pude leer los correos de despachos.'],
-    [{ hilos: [], error: '' }, null]];
-  for (const [respuesta, msg] of casos.slice(0, 2)) {
+  const casos = [[{ error: 'Key no valida', hilos: [] }, 'Key no valida'], [null, 'No pude leer los correos de despachos.']];
+  for (const [respuesta, msg] of casos) {
     const m = montar(datos(), ['cargando'], { respuesta });
     m.efectos[0](); await espera();
     assert.deepEqual(m.sets.filter(x => x[0] === 1), [[1, null]]);
     assert.equal(m.sets.filter(x => x[0] === 2).pop()[1], msg);
     assert.equal(m.sets.filter(x => x[0] === 0).pop()[1], '');
   }
+  // un `error` vacio es una respuesta sin error: sin hilos, no hay nada que mostrar ni que avisar
+  const mv = montar(datos(), ['cargando'], { respuesta: { hilos: [], error: '' } });
+  mv.efectos[0](); await espera();
+  assert.deepEqual(mv.sets.filter(x => x[0] === 2), [[2, '']], 'solo el borrado inicial, ningun mensaje de error');
+  assert.equal(typeof mv.sets.filter(x => x[0] === 1)[0][1], 'function', 'se actualiza la lista, no se borra');
   const m = montar(datos(), ['cargando'], { falla: true });
   m.efectos[0](); await espera();
   assert.deepEqual(m.sets.filter(x => x[0] === 1), [[1, null]]);
@@ -410,30 +427,35 @@ test('el tilde alterna SOLO su fila; forzar alterna SOLO su fila', () => {
   assert.equal(m.sets[0][1](sig2)[1].forzar, false, 'un segundo clic lo apaga');
 });
 
-test('Guardar escribe con _despPatch sobre prev, muestra el resultado y vacia las propuestas', () => {
+test('Guardar escribe con _despPatch sobre prev y muestra el resultado', () => {
   const d = datos();
   const items = win._despItems(res(hilo()), d, HOY);
   const m = montar(d, ['', items, '', null]);
-  const btn = nodos(m.arbol).filter(n => n.type === 'button')[0];
+  const btn = nodos(m.arbol).filter(n => n.type === 'button' && /^(Guardar|Nada)/.test(n.kids[0]))[0];
   assert.equal(btn.props.disabled, false);
   assert.deepEqual(btn.kids, ['Guardar 1']);
   btn.props.onClick();
   assert.equal(m.setDatas.length, 1);
   const prev = Object.assign({}, d, { tasks: ['t'] });
   const sig = m.setDatas[0](prev);
-  const esperado = win._despPatch(prev, win._despGuardar(prev, items, HOY).patch);
-  assert.deepEqual(sig, esperado);
   assert.equal(sig.imports[0].etaArica, '2026-12-20');
+  assert.equal(sig.imports[0].embarque, 'CMI187');
+  assert.equal(sig.despachoHechos.length, 1);
+  assert.equal(sig.despachoHechos[0].texto, 'ETA Arica 20/12');
+  assert.deepEqual(sig._deletedIds, {});
   assert.deepEqual(sig.tasks, ['t']);
-  assert.deepEqual(m.sets.filter(x => x[0] === 1), [[1, null]]);
-  assert.deepEqual(m.sets.filter(x => x[0] === 3), [[3, win._despGuardar(d, items, HOY)]]);
+  const res3 = m.sets.filter(x => x[0] === 3);
+  assert.equal(res3.length, 1);
+  assert.equal(res3[0][1].hayCambios, true);
+  assert.ok(res3[0][1].aplicadas.some(a => a.campo === 'etaArica' && a.a === '2026-12-20'));
+  assert.ok(res3[0][1].aplicadas.some(a => a.hecho === 'm1'));
 });
 
 test('Guardar queda deshabilitado sin nada tildado, y sin tilde no se escribe nada', () => {
   const d = datos();
   const items = win._despItems(res(hilo()), d, HOY).map(x => Object.assign(x, { incluir: false }));
   const m = montar(d, ['', items, '', null]);
-  const btn = nodos(m.arbol).filter(n => n.type === 'button')[0];
+  const btn = nodos(m.arbol).filter(n => n.type === 'button' && /^(Guardar|Nada)/.test(n.kids[0]))[0];
   assert.equal(btn.props.disabled, true);
   assert.deepEqual(btn.kids, ['Nada marcado']);
   assert.equal(win._despGuardar(d, items, HOY).hayCambios, false);
@@ -459,6 +481,8 @@ test('la fila muestra la tienda, el asunto, los campos propuestos, la fecha de l
   // sin la tienda en la lista de clientes, igual se muestra el codigo
   const sinCli = textos(tarjeta(Object.assign(datos(), { clients: [] }), hilo())).join('\n');
   assert.ok(sinCli.includes('CMI187') && !sinCli.includes('Boss ·') && !sinCli.includes(' · CMI187'));
+  assert.ok(textos(tarjeta(Object.assign(datos(), { clients: [] }), hilo())).includes('CMI187'), 'sin tienda, el titulo es el codigo y nada mas');
+  assert.ok(textos(tarjeta(datos({ imports: [impBase({ dateDispatch: '' })] }), hilo())).includes('Vínculo propuesto: CMI187 = Hugo Boss, September 26'));
   assert.ok(textos(tarjeta(Object.assign(datos(), { clients: undefined }), hilo())).join('\n').includes('CMI187'));
   assert.ok(textos(tarjeta(Object.assign(datos(), { clients: [{ id: 'cl_boss', name: 'Pepe' }] }), hilo())).join('\n').includes('Pepe · CMI187'));
 });
@@ -540,4 +564,262 @@ test('una cita sin fecha se muestra sin el guion de fecha', () => {
   it[0].hechos = [{ texto: 'sin fecha' }];
   const t = textos(render(d, ['', it, '', null]));
   assert.ok(t.includes('“sin fecha”'), JSON.stringify(t));
+});
+
+// =========================== RONDA 1 DE ARREGLOS ===========================
+const botones = (arbol, txt) => nodos(arbol).filter(n => n.type === 'button' && n.kids.includes(txt));
+const dec = (id, decision, ts) => ({ id, decision, ts: ts || Date.now() });
+
+// ---------- A. el descarte ----------
+test('despDecididos viaja en _SYNC_LISTS, y la mezcla real une las decisiones de los dos lados', () => {
+  const m = HTML.match(/var _SYNC_LISTS = \[([\s\S]*?)\];/);
+  assert.ok(m && /'despDecididos'/.test(m[1]), "falta 'despDecididos' en _SYNC_LISTS");
+  const store = {};
+  const pro = 'var localStorage = { getItem: function(k){ return k in store ? store[k] : null; } };\nvar window = win;\n';
+  const src = corte('var _SYNC_LISTS = [', '];') + '\n' + corte('window._pruneTombstones = function', '\n  };\n') + corte('window._mergeTombstones = function', '\n  };\n') +
+    corte('window._tombstonesCambiaron = function', '\n  };\n') + corte('window._lbpRecordDel = function', '\n  };\n') + '\n' + corte('function _mergeCloudData(local, cloud) {', '\n  }\n');
+  const { _mergeCloudData } = new Function('store', 'win', pro + src + '\nreturn {_mergeCloudData: _mergeCloudData};')(store, Object.assign({}, win));
+  store.lbp_last_save = '9000';
+  const a = { despDecididos: [dec('A|x', 'no')] }, b = { despDecididos: [dec('B|y', 'no')], _cloudSaveTime: 8000 };
+  const mez = _mergeCloudData(a, b);
+  assert.deepEqual(mez.despDecididos.map(x => x.id).sort(), ['A|x', 'B|y']);
+});
+
+test('el id de un item es de CONTENIDO: ref + hash de los campos y de las citas; cambia si el correo trae algo distinto', () => {
+  const base = win._despItemId(hilo());
+  assert.ok(base.startsWith('CMI187|'), base);
+  assert.equal(win._despItemId(hilo()), base, 'determinista');
+  assert.equal(win._despItemId(hilo({ asunto: 'otro asunto', operacion: 'otra' })), base, 'asunto y operacion no son contenido');
+  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-21' } })), base, 'otra fecha');
+  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), base, 'otro campo');
+  assert.notEqual(win._despItemId(hilo({ hechos: [{ msgId: 'm1', fecha: '2026-12-01', texto: 'otra frase' }] })), base, 'otra cita');
+  assert.notEqual(win._despItemId(hilo({ hechos: [{ msgId: 'm2', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }] })), base, 'otro correo');
+  assert.notEqual(win._despItemId(hilo({ ref: 'CMI188' })), base);
+  const dos = [{ msgId: 'a', texto: 'uno' }, { msgId: 'b', texto: 'dos' }];
+  assert.equal(win._despItemId(hilo({ hechos: dos })), win._despItemId(hilo({ hechos: dos.slice().reverse() })), 'el orden de las citas no cuenta');
+  assert.equal(win._despItemId(hilo({ campos: { bultos: '4', etaArica: '2026-12-20' } })), win._despItemId(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), 'ni el de los campos');
+  for (const raro of [{ hechos: [null, 5, 'x', [], {}] }, { campos: null }, { campos: 'x' }, { hechos: 'x' }, { ref: undefined }])
+    assert.equal(typeof win._despItemId(Object.assign(hilo(), raro)), 'string');
+});
+
+test('el item lleva su id, y un item decidido no se pinta', () => {
+  const d = datos();
+  const it = win._despItems(res(hilo()), d, HOY);
+  assert.equal(it[0].id, win._despItemId(hilo()));
+  const dd = datos({ despDecididos: [dec(it[0].id, 'no')] });
+  const arbol = render(dd, ['', it, '', null]);
+  assert.ok(botones(arbol, '✗').length === 0, 'una fila descartada no se pinta');
+  assert.ok(!textos(arbol).some(x => x.includes('Boss · CMI187')), 'la fila descartada sigue en el listado');
+});
+
+test('cada fila tiene su ✗: descarta SOLO esa propuesta, sin tocar despachos ni bitacora', () => {
+  const d = datos({ despDecididos: [dec('viejo|1', 'no', Date.now() - 400 * 86400000), dec('otro|2', 'no')], imports: [impBase(), impBase({ id: 'imp_2' })] });
+  const it = win._despItems(res(hilo(), hilo({ ref: 'CMI300', campos: { etaArica: '2026-12-22' }, vinculo: { importId: 'imp_2', porque: 'p' } })), d, HOY);
+  const m = montar(d, ['', it, '', null]);
+  const xs = botones(m.arbol, '✗');
+  assert.equal(xs.length, 2);
+  xs[1].props.onClick();
+  assert.equal(m.setDatas.length, 1);
+  const prev = Object.assign({}, d, { tasks: ['t'] });
+  const sig = m.setDatas[0](prev);
+  const mias = sig.despDecididos.filter(x => x.id === it[1].id);
+  assert.equal(mias.length, 1);
+  assert.equal(mias[0].decision, 'no');
+  assert.equal(mias[0].nota, 'CMI300');
+  assert.ok(sig.despDecididos.some(x => x.id === 'otro|2'), 'no pisa las decisiones de otras filas');
+  assert.ok(!sig.despDecididos.some(x => x.id === 'viejo|1'), 'poda lo de mas de 180 dias');
+  assert.ok(!sig.despDecididos.some(x => x.id === it[0].id), 'la otra fila no se descarta');
+  assert.deepEqual(sig.imports, prev.imports);
+  assert.deepEqual(sig.despachoHechos, prev.despachoHechos);
+  assert.deepEqual(sig.tasks, ['t']);
+});
+
+test('una propuesta descartada se queda quieta; si el correo trae algo distinto, vuelve a preguntar', () => {
+  const d0 = datos();
+  const id0 = win._despItems(res(hilo()), d0, HOY)[0].id;
+  const d = datos({ despDecididos: [dec(id0, 'no')] });
+  // la MISMA propuesta de hoy: filtrada
+  const igual = render(d, ['', win._despItems(res(hilo()), d, HOY), '', null]);
+  assert.ok(!textos(igual).some(x => x.includes('Boss · CMI187')));
+  // el correo trae otra fecha: otro id, vuelve
+  const otra = render(d, ['', win._despItems(res(hilo({ campos: { etaArica: '2026-12-22' } })), d, HOY), '', null]);
+  assert.ok(textos(otra).some(x => x.includes('Boss · CMI187')), 'un dato nuevo debe volver a preguntar');
+  // deshecha ('revocada'): vuelve la misma
+  const dr = datos({ despDecididos: [dec(id0, 'revocada')] });
+  const trasRevocar = textos(render(dr, ['', win._despItems(res(hilo()), dr, HOY), '', null]));
+  assert.ok(trasRevocar.some(x => x.includes('Boss · CMI187')));
+  assert.ok(!trasRevocar.some(x => x.startsWith('Descartadas')), 'una revocada no es una descartada');
+});
+
+test('Descartadas (n): se listan y se pueden deshacer (la entrada pasa a revocada)', () => {
+  const d0 = datos();
+  const it = win._despItems(res(hilo()), d0, HOY);
+  const d = datos({ despDecididos: [dec(it[0].id, 'no')] });
+  const m = montar(d, ['', it, '', null]);
+  assert.notEqual(m.arbol, null, 'con una descartada hoy, la tarjeta ofrece deshacer');
+  const t = textos(m.arbol);
+  assert.ok(t.includes('Descartadas (1)'), JSON.stringify(t));
+  assert.ok(t.some(x => x.includes('CMI187')));
+  const b = botones(m.arbol, 'Deshacer');
+  assert.equal(b.length, 1);
+  b[0].props.onClick();
+  const sig = m.setDatas[0](d);
+  const e = sig.despDecididos.filter(x => x.id === it[0].id);
+  assert.equal(e.length, 1);
+  assert.equal(e[0].decision, 'revocada');
+  assert.equal(e[0].nota, '');
+  assert.ok(t.includes('CMI187 · CMI187 llegada'), JSON.stringify(t));
+  const sinAsunto = textos(render(d, ['', win._despItems(res(hilo({ asunto: '' })), d, HOY), '', null]));
+  assert.ok(sinAsunto.includes('CMI187'), JSON.stringify(sinAsunto));
+  // sin ninguna descartada no hay seccion
+  assert.ok(!textos(render(datos(), ['', win._despItems(res(hilo()), datos(), HOY), '', null])).some(x => x.startsWith('Descartadas')));
+});
+
+test('el conflicto sin citas se puede descartar: la unica salida que no escribe nada', () => {
+  const d = datosConflicto();
+  const it = win._despItems(res(hilo({ hechos: [] })), d, HOY);
+  const m = montar(d, ['', it, '', null]);
+  botones(m.arbol, '✗')[0].props.onClick();
+  const sig = m.setDatas[0](d);
+  assert.equal(sig.despDecididos[0].decision, 'no');
+  assert.deepEqual(sig.imports, d.imports);
+  assert.equal(sig.imports[0].embarque, 'CMI100');
+});
+
+// ---------- B. una respuesta mal formada no apaga la app ----------
+const arbolSano = (arbol) => {
+  for (const n of nodos(arbol)) {
+    assert.equal(typeof n.type, 'string');
+    for (const k of n.kids) assert.ok(k == null || typeof k === 'boolean' || typeof k === 'string' || typeof k === 'number' || (k && typeof k === 'object' && typeof k.type === 'string'), 'hijo que React no sabe pintar: ' + JSON.stringify(k));
+  }
+};
+test('una respuesta mal formada (asunto objeto, citas null o sin texto) no rompe el render ni la tarjeta', () => {
+  const d = datos();
+  const feo = hilo({ asunto: { a: 1 }, hechos: [null, 5, 'x', [], {}, { texto: { z: 1 }, fecha: { y: 2 } }, { texto: 'buena', fecha: '2026-12-01', msgId: 'm9' }] });
+  const it = win._despItems(res(feo), d, HOY);
+  assert.equal(it.length, 1);
+  assert.equal(it[0].asunto, '');
+  for (const h of it[0].hechos) assert.ok(h && typeof h === 'object' && !Array.isArray(h));
+  const arbol = render(d, ['', it, '', null]);
+  assert.notEqual(arbol, null);
+  arbolSano(arbol);
+  assert.ok(textos(arbol).some(x => x.includes('buena')));
+  assert.ok(!textos(arbol).some(x => x.includes('[object')), 'un valor que no es texto se pinta como [object ...]');
+  // un blob viejo que llega SIN pasar por _despItems tampoco tumba el Home
+  for (const crudo of [{ ref: 'CMI1', asunto: { a: 1 }, campos: null, hechos: [null], importId: null }, { ref: 'CMI1', asunto: {}, campos: {}, hechos: 'x', importId: 'imp_1' }]) {
+    let a;
+    assert.doesNotThrow(() => { a = render(d, ['', [Object.assign({ id: 'z', porque: '', operacion: '', forzar: false, incluir: true }, crudo)], '', null]); });
+    arbolSano(a);
+    assert.ok(a === null || textos(a).some(x => x.includes('No pude interpretar')) || nodos(a).length > 0);
+  }
+});
+
+// ---------- C. volver a leer ----------
+test('hay un boton ↻ volver a leer que pide refresh=1 y conserva lo que la persona destildo', async () => {
+  const d = datos({ imports: [impBase(), impBase({ id: 'imp_2' })] });
+  const h2 = hilo({ ref: 'CMI300', campos: { etaArica: '2026-12-22' }, vinculo: { importId: 'imp_2', porque: 'p' } });
+  const items = win._despItems(res(hilo(), h2), d, HOY);
+  items[1].incluir = false;   // la persona destildo la segunda
+  const m = montar(d, ['', items, '', null], { respuesta: res(hilo(), h2) });
+  const b = botones(m.arbol, '↻ volver a leer');
+  assert.equal(b.length, 1);
+  b[0].props.onClick();
+  await espera();
+  assert.deepEqual(m.fetches, ['https://w.test/despacho-updates?key=k%201&refresh=1']);
+  const upd = m.sets.filter(x => x[0] === 1).pop()[1];
+  assert.equal(typeof upd, 'function');
+  const sig = upd(items);
+  assert.equal(sig.length, 2);
+  assert.equal(sig[0].incluir, true);
+  assert.equal(sig[1].incluir, false, 'lo destildado no se retilda al volver a leer');
+  assert.equal(sig[1].forzar, false);
+  // y un item que ya estaba con forzar NO lo hereda: forzar es un acto de cada vez
+  const conF = items.map(x => Object.assign({}, x, { forzar: true }));
+  assert.ok(upd(conF).every(x => x.forzar === false));
+});
+
+// ---------- D. no recalcular en cada render ----------
+test('las vistas no se recalculan si cambia algo que no es de despachos; cada pieza de despachos SI las recalcula', () => {
+  const imports = [impBase()], despachoHechos = [], _deletedIds = {}, despDecididos = [];
+  const d = datos({ imports, despachoHechos, _deletedIds, despDecididos });
+  const items = win._despItems(res(hilo(), hilo({ ref: 'CMI300', vinculo: { importId: 'imp_1', porque: 'p' } })), d, HOY);
+  const m = montar(d, ['', items, '', null]);
+  let n = m.vistas();
+  assert.ok(n >= 2);
+  m.rerender(Object.assign({}, d, { tasks: ['otra tarjeta'], meetings: [1] }));   // data NUEVO, pero lo de despachos es lo mismo
+  assert.equal(m.vistas(), n, 'un setData ajeno no debe volver a correr la compuerta');
+  const cambios = { imports: [impBase({ etaArica: '2026-12-20' })], despachoHechos: [{ id: 'x', embarque: 'CMI187', msgId: 'q', fecha: '2026-12-01', texto: 'y' }],
+    _deletedIds: { z: 1 }, despDecididos: [dec('otro|9', 'no')] };
+  for (const [k, v] of Object.entries(cambios)) {
+    n = m.vistas();
+    m.rerender(Object.assign({}, d, { [k]: v }));
+    assert.ok(m.vistas() > n, 'si cambia ' + k + ' hay que recalcular');
+    m.rerender(d);                                                                 // vuelta atras (recalcula; no se cuenta)
+  }
+});
+
+test('una lista con basura adentro no tumba el Home: la tarjeta lo dice', () => {
+  const d = datos();
+  let a;
+  assert.doesNotThrow(() => { a = render(d, ['', [null, 5], '', null]); });
+  assert.ok(textos(a).some(x => x.includes('No pude interpretar')), JSON.stringify(a && textos(a)));
+});
+
+test('un error de lectura ofrece volver a leer', () => {
+  const arbol = render(datos(), ['', null, 'Key no valida', null]);
+  assert.equal(botones(arbol, '↻ volver a leer').length, 1);
+});
+
+// ---------- E. un conflicto sin citas SI avisa ----------
+test('un hilo en conflicto sin ninguna cita no se marca ya aplicado: la tarjeta aparece y el aviso se ve', () => {
+  const d = datosConflicto();
+  const it = win._despItems(res(hilo({ hechos: [] })), d, HOY);
+  const v = win._despVista(it[0], d, HOY);
+  assert.equal(v.ya, false);
+  assert.ok(v.avisos.length > 0);
+  const arbol = render(d, ['', it, '', null]);
+  assert.notEqual(arbol, null, 'la tarjeta tiene que aparecer');
+  assert.ok(!textos(arbol).includes('ya aplicado'));
+  assert.ok(textos(arbol).some(x => x.startsWith('⚠ ') && x.includes('CMI100') && x.includes('CMI187')));
+});
+
+// ---------- M1. la operacion se ve ----------
+test('la operacion propuesta se muestra en la fila, antes de que la persona apruebe escribirla', () => {
+  const t = textos(tarjeta(datos(), hilo({ operacion: '17-sep (F-123)' })));
+  assert.ok(t.some(x => x.includes('17-sep (F-123)')), JSON.stringify(t));
+  assert.ok(!textos(tarjeta(datos(), hilo())).some(x => x.includes('Operación')), 'sin operacion no hay linea');
+});
+
+// ---------- M8. el color de la urgencia ----------
+test('el color de la consecuencia sigue su nivel: tarde rojo, pedir naranja, ok verde', () => {
+  const color = (arbol) => nodos(arbol).filter(n => n.type === 'div' && n.kids.some(k => typeof k === 'string' && k.startsWith('🛂 ')))[0].props.style.color;
+  const d = datos();
+  assert.equal(win._despVista(win._despItems(res(hilo()), d, HOY)[0], d, HOY).nivel, 'tarde');
+  assert.equal(color(tarjeta(d, hilo())), '#ef4444');
+  const H2 = '2026-12-08';
+  const it2 = win._despItems(res(hilo()), d, H2);
+  assert.equal(win._despVista(it2[0], d, H2).nivel, 'pedir');
+  assert.equal(color(tarjetaHoy(d, hilo(), H2)), '#FF9800');
+  const aprobada = datos({ imports: [impBase({ autorizacion: 'APROBADA', autorizacionFecha: '2026-12-10' })] });
+  assert.equal(win._despVista(win._despItems(res(hilo()), aprobada, HOY)[0], aprobada, HOY).nivel, 'ok');
+  assert.equal(color(tarjeta(aprobada, hilo())), '#4CAF50');
+});
+function tarjetaHoy(d, h, hoy) { return montar(d, ['', win._despItems(res(h), d, hoy), '', null], { hoy }).arbol; }
+
+// ---------- M9. guardar no borra lo que quedaba ----------
+test('Guardar conserva las propuestas que quedaban: destilda lo guardado y deja el resto', () => {
+  const d = datos({ imports: [impBase(), impBase({ id: 'imp_2' })] });
+  const items = win._despItems(res(hilo(), hilo({ ref: 'CMI300', campos: { etaArica: '2026-12-22' }, vinculo: { importId: 'imp_2', porque: 'p' } })), d, HOY);
+  items[1].incluir = false;
+  const m = montar(d, ['', items, '', null]);
+  botones(m.arbol, 'Guardar 1')[0].props.onClick();
+  const upd = m.sets.filter(x => x[0] === 1);
+  assert.equal(upd.length, 1);
+  assert.equal(typeof upd[0][1], 'function', 'no puede vaciar la lista');
+  const sig = upd[0][1](items);
+  assert.equal(sig.length, 2);
+  assert.equal(sig[0].incluir, false, 'lo guardado ya no esta tildado');
+  assert.equal(sig[1].incluir, false);
+  assert.equal(sig[0].forzar, false);
+  assert.equal(sig[1].ref, 'CMI300');
 });

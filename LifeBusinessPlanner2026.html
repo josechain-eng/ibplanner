@@ -1254,7 +1254,12 @@
     // las varias citas de un mismo correo se pisaban y se descartaban en silencio, y
     // una lapida habria borrado todas a la vez. Los topes (_despRecortar) dejan lapida
     // de lo recortado: sin ella el merge lo re-agrega desde el otro dispositivo.
-    'despachoHechos'];
+    'despachoHechos',
+    // despDecididos: lo que Pepe descarto en la tarjeta de Despachos ({id, decision, nota, ts}),
+    // con `id` de CONTENIDO (ref + hash de campos y citas): lo descartado se queda quieto,
+    // y si el correo trae un dato distinto el id cambia y vuelve a preguntar. Deshacer
+    // escribe 'revocada' (mismo motivo que mktDecididas: sin lapidas).
+    'despDecididos'];
 
   // Prune deletion tombstones older than 30 days to keep the blob lean
   // Exposed on window so the React component script (separate <script> tag) can call it
@@ -3106,6 +3111,28 @@ window._despAplicar = function(data, acciones, hoy){
 // `incluir` (tilde) y `forzar` (confirmo que ESTE codigo es el de este despacho).
 // forzar nace SOLO de un click explicito en la tarjeta: arranca en false, no se
 // hereda de la respuesta del servidor ni se reintenta solo.
+// El id de una propuesta es de CONTENIDO: ref + huella de los campos y de las ids de las
+// citas (no del asunto ni de la operacion). Lo descartado se queda quieto; si el correo
+// trae un dato nuevo o distinto para el mismo embarque, el id cambia y vuelve a preguntar.
+window._despItemId = function(h){
+  var o = (h && typeof h === 'object') ? h : {};
+  var ref = typeof o.ref === 'string' ? o.ref : '';
+  var cs = (o.campos && typeof o.campos === 'object' && !Array.isArray(o.campos)) ? o.campos : {};
+  var ck = Object.keys(cs).sort().map(function(k){ return k + '=' + String(cs[k]); });
+  var hs = (Array.isArray(o.hechos) ? o.hechos : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); })
+    .map(function(x){ return window._despHechoId(ref, x.msgId !== undefined ? x.msgId : x.id, x.texto); }).sort();
+  return ref + '|' + window._despHash(ck.join('\n') + '\u0001' + hs.join('\n'));
+};
+// Al volver a leer: lo nuevo reemplaza a lo viejo, pero lo que la persona destildo sigue
+// destildado y `forzar` NO se hereda (es un acto de cada vez).
+window._despMezclar = function(prev, nuevos){
+  var por = {};
+  (Array.isArray(prev) ? prev : []).forEach(function(x){ if (x && x.id) por[x.id] = x; });
+  return (nuevos || []).map(function(n){
+    var v = por[n.id];
+    return v ? Object.assign({}, n, {incluir:!!v.incluir, forzar:false}) : n;
+  });
+};
 window._despItems = function(res, data, hoy){
   var hilos = (res && Array.isArray(res.hilos)) ? res.hilos : [];
   var out = [];
@@ -3113,10 +3140,12 @@ window._despItems = function(res, data, hoy){
     if (!h || typeof h !== 'object' || typeof h.ref !== 'string' || !h.ref) return;
     var v = window._despValidar(h, hoy);
     var vin = (h.vinculo && typeof h.vinculo === 'object') ? h.vinculo : null;
-    var it = {ref:h.ref, asunto:h.asunto, importId:(vin && typeof vin.importId === 'string') ? vin.importId : null,
+    var it = {id:window._despItemId(h), ref:h.ref, asunto:(typeof h.asunto === 'string') ? h.asunto : '', importId:(vin && typeof vin.importId === 'string') ? vin.importId : null,
       porque:(vin && typeof vin.porque === 'string') ? vin.porque : '',
       operacion:(typeof h.operacion === 'string') ? h.operacion : '',
-      campos:v.campos, hechos:Array.isArray(h.hechos) ? h.hechos : [], forzar:false, incluir:false};
+      campos:v.campos, hechos:(Array.isArray(h.hechos) ? h.hechos : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); }),
+      forzar:false, incluir:false};
+    it.hiloId = it.id;   // _tpFiltrar filtra por hiloId
     it.incluir = window._despVista(it, data, hoy).aplicadas.length > 0;
     out.push(it);
   });
@@ -21503,25 +21532,47 @@ var DespachosCorreo = function DespachosCorreo(props) {
       .then(function(res){
         setFase('');
         if (!res || res.error) { setItems(null); setErr((res && res.error) || 'No pude leer los correos de despachos.'); return; }
-        setItems(window._despItems(res, data, hoy));
+        setItems(function(prev){ return window._despMezclar(prev, window._despItems(res, data, hoy)); });
       })
       .catch(function(){ setFase(''); setItems(null); setErr('Error de red al leer los correos de despachos.'); });
   };
   useEffect(function(){ traer(false); }, []);
-  var tocar = function(i, mut){
-    setItems(function(l){ return l.map(function(x,j){ return j===i ? mut(x) : x; }); });
+  // Las vistas corren la compuerta (con sus hashes sobre toda la bitacora): se calculan
+  // solo cuando cambia algo de despachos, no en cada render del Home.
+  var calc = useMemo(function(){
+    if (!items) return {pend:[], vistas:[], desc:[]};
+    try {
+      var no = {};
+      (data.despDecididos||[]).forEach(function(x){ if (x && x.id && x.decision==='no') no[x.id] = true; });
+      var pend = window._tpFiltrar(items, data.despDecididos);
+      return {pend:pend, vistas:pend.map(function(it){ return window._despVista(it, data, hoy); }),
+        desc:items.filter(function(it){ return no[it.id]; })};
+    } catch (e) { return null; }
+  }, [items, data.imports, data.despachoHechos, data._deletedIds, data.despDecididos, hoy]);
+  var tocar = function(id, mut){
+    setItems(function(l){ return l.map(function(x){ return x.id===id ? mut(x) : x; }); });
+  };
+  var decidir = function(id, decision, nota){
+    setData(function(prev){
+      return Object.assign({}, prev, {despDecididos: window._tpPodarDecididas(window._mktAplicar(prev.despDecididos, id, decision, nota, Date.now()))});
+    });
   };
   var guardar = function(){
-    if (!items) return;
+    if (!calc) return;
     // Se calcula para informar y se vuelve a calcular sobre `prev` al escribir: lo que
     // otro cambio haya tocado en el rato no se pisa. Lista y lapidas van juntas (_despPatch).
-    var r = window._despGuardar(data, items, hoy);
-    setData(function(prev){ return window._despPatch(prev, window._despGuardar(prev, items, hoy).patch); });
-    setItems(null); setHecho(r);
+    var r = window._despGuardar(data, calc.pend, hoy);
+    setData(function(prev){ return window._despPatch(prev, window._despGuardar(prev, calc.pend, hoy).patch); });
+    // lo guardado queda destildado; lo que no se tilde sigue ahi para retomarlo
+    setItems(function(l){ return (l||[]).map(function(x){ return x.incluir ? Object.assign({}, x, {incluir:false, forzar:false}) : x; }); });
+    setHecho(r);
   };
   var caja = function(hijos){
     return React.createElement('div',{style:{margin:'10px 12px',padding:12,borderRadius:12,background:'rgba(255,255,255,.05)',border:'1px solid var(--border)'}},
       React.createElement('div',{style:{fontSize:13,fontWeight:800,marginBottom:8}},'📦 Despachos en tu correo'), hijos);
+  };
+  var releer = function(k){
+    return React.createElement('button',{key:k,className:'btn btn-secondary',style:{width:'100%',marginTop:6,fontSize:11},onClick:function(){ traer(true); }},'↻ volver a leer');
   };
   if (hecho) {
     return caja([
@@ -21531,51 +21582,67 @@ var DespachosCorreo = function DespachosCorreo(props) {
       React.createElement('button',{key:'c',className:'btn btn-primary',style:{marginTop:10,width:'100%'},onClick:function(){ setHecho(null); }},'Cerrar')]);
   }
   if (fase==='cargando') return null;
-  if (err) return caja(React.createElement('div',{style:{fontSize:11,color:'var(--text-dim)'}},err));
+  if (err) return caja([React.createElement('div',{key:'e',style:{fontSize:11,color:'var(--text-dim)'}},err), releer('r')]);
   if (!items || !items.length) return null;
-  var vistas = items.map(function(it){ return window._despVista(it, data, hoy); });
-  // lo que ya esta aplicado no es "nuevo": si todo esta ya, la tarjeta no aparece
-  if (vistas.every(function(v){ return v.ya; })) return null;
-  var marcadas = items.filter(function(x){return x.incluir;}).length;
+  if (!calc) return caja(React.createElement('div',{style:{fontSize:11,color:'var(--text-dim)'}},'No pude interpretar la respuesta de los correos de despachos.'));
+  var pend = calc.pend, vistas = calc.vistas, desc = calc.desc;
+  // lo que ya esta aplicado no es "nuevo": si todo esta ya y no hay nada descartado hoy, la tarjeta no aparece
+  if (vistas.every(function(v){ return v.ya; }) && !desc.length) return null;
+  var marcadas = pend.filter(function(x){return x.incluir;}).length;
   var chip = function(txt, color){
     return React.createElement('span',{style:{fontSize:9,padding:'2px 7px',borderRadius:8,background:color+'22',color:color,fontWeight:700,whiteSpace:'nowrap'}},txt);
   };
   var colorNivel = {ok:'#4CAF50',espera:'var(--text-dim)',pedir:'#FF9800',tarde:'#ef4444',dato:'var(--text-dim)'};
-  var clientes = data.clients || [];
+  var clientes = Array.isArray(data.clients) ? data.clients : [];
+  var cadena = function(x){ return typeof x === 'string' ? x : ''; };
   return caja([
-    items.map(function(it,i){
+    pend.map(function(it,i){
       var v = vistas[i];
-      var cli = v.imp ? clientes.filter(function(c){return c.id===v.imp.clientId;})[0] : null;
-      return React.createElement('div',{key:i,style:{border:'1px solid var(--border)',borderRadius:10,padding:10,marginBottom:8,opacity:it.incluir?1:0.55}},
+      var cli = v.imp ? clientes.filter(function(c){return c && c.id===v.imp.clientId;})[0] : null;
+      var cs = (it.campos && typeof it.campos === 'object' && !Array.isArray(it.campos)) ? it.campos : {};
+      var hs = (Array.isArray(it.hechos) ? it.hechos : []).filter(function(h){ return h && typeof h === 'object'; });
+      return React.createElement('div',{key:it.id,style:{border:'1px solid var(--border)',borderRadius:10,padding:10,marginBottom:8,opacity:it.incluir?1:0.55}},
         React.createElement('div',{style:{display:'flex',alignItems:'center',gap:8,marginBottom:4}},
           React.createElement('input',{type:'checkbox',checked:!!it.incluir,
-            onChange:function(){ tocar(i,function(x){return Object.assign({},x,{incluir:!x.incluir});}); },
+            onChange:function(){ tocar(it.id,function(x){return Object.assign({},x,{incluir:!x.incluir});}); },
             style:{width:16,height:16,accentColor:'#9C68D6',cursor:'pointer'}}),
           React.createElement('div',{style:{flex:1,fontSize:12,fontWeight:800}},
-            (cli ? (cli.businessName||cli.name||'')+' · ' : '')+it.ref),
-          v.ya ? chip('ya aplicado','#4CAF50') : null),
-        it.asunto ? React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:4}},it.asunto) : null,
+            (cli ? (cli.businessName||cli.name||'')+' · ' : '')+cadena(it.ref)),
+          v.ya ? chip('ya aplicado','#4CAF50') : null,
+          React.createElement('button',{title:'Descartar esta propuesta',onClick:function(){ decidir(it.id,'no',cadena(it.ref)); },
+            style:{minWidth:32,height:32,borderRadius:8,border:'1px solid #ef4444',background:'#ef444422',color:'#ef4444',fontSize:14,fontWeight:800,cursor:'pointer'}},'✗')),
+        cadena(it.asunto) ? React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:4}},it.asunto) : null,
         it.importId ? React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:4}},
-          'Vínculo propuesto'+(v.imp&&v.imp.dateDispatch?' (despacho del '+v.imp.dateDispatch+')':'')+': '+(it.porque||'sin evidencia')) :
+          'Vínculo propuesto'+(v.imp&&v.imp.dateDispatch?' (despacho del '+v.imp.dateDispatch+')':'')+': '+(cadena(it.porque)||'sin evidencia')) :
           React.createElement('div',{style:{fontSize:10,color:'#F59E0B',marginBottom:4}},'Sin despacho vinculado: solo se guardan las citas.'),
-        Object.keys(it.campos).map(function(k){
-          return React.createElement('div',{key:k,style:{fontSize:11,padding:'1px 0 1px 8px'}},k+': '+it.campos[k]);
+        Object.keys(cs).map(function(k){
+          return React.createElement('div',{key:k,style:{fontSize:11,padding:'1px 0 1px 8px'}},k+': '+cs[k]);
         }),
+        it.importId && cadena(it.operacion) ? React.createElement('div',{style:{fontSize:11,padding:'1px 0 1px 8px'}},'Operación del cálculo: '+it.operacion) : null,
         v.consecuencia ? React.createElement('div',{style:{fontSize:11,fontWeight:700,margin:'5px 0',color:colorNivel[v.nivel]||'var(--text-dim)'}},'🛂 '+v.consecuencia) : null,
         v.avisos.map(function(a,j){
           return React.createElement('div',{key:'av'+j,style:{fontSize:10,color:'#F59E0B',padding:'2px 0'}},'⚠ '+a.motivo);
         }),
         v.puedeForzar ? React.createElement('label',{style:{display:'flex',alignItems:'center',gap:6,fontSize:11,margin:'6px 0',cursor:'pointer'}},
           React.createElement('input',{type:'checkbox',checked:it.forzar===true,
-            onChange:function(){ tocar(i,function(x){return Object.assign({},x,{forzar:x.forzar!==true});}); }}),
-          'Confirmo que este despacho es el embarque '+it.ref+' (fija el vínculo)') : null,
-        it.hechos.map(function(h,j){
+            onChange:function(){ tocar(it.id,function(x){return Object.assign({},x,{forzar:x.forzar!==true});}); }}),
+          'Confirmo que este despacho es el embarque '+cadena(it.ref)+' (fija el vínculo)') : null,
+        hs.map(function(h,j){
           return React.createElement('div',{key:'h'+j,style:{fontSize:10,fontStyle:'italic',color:'var(--text-dim)',marginTop:3,paddingTop:3,borderTop:'1px dashed var(--border)'}},
-            '“'+h.texto+'”'+(h.fecha?' — '+h.fecha:''));
+            '“'+cadena(h.texto)+'”'+(cadena(h.fecha)?' — '+h.fecha:''));
         }));
     }),
     React.createElement('button',{key:'g',className:'btn btn-primary',style:{width:'100%',marginTop:6},disabled:!marcadas,onClick:guardar},
-      marcadas ? ('Guardar '+marcadas) : 'Nada marcado')]);
+      marcadas ? ('Guardar '+marcadas) : 'Nada marcado'),
+    releer('r'),
+    desc.length ? React.createElement('details',{key:'d',style:{marginTop:8}},
+      React.createElement('summary',{style:{fontSize:11,color:'var(--text-dim)',cursor:'pointer'}},'Descartadas ('+desc.length+')'),
+      desc.map(function(it){
+        return React.createElement('div',{key:it.id,style:{display:'flex',alignItems:'center',gap:8,fontSize:11,padding:'4px 0'}},
+          React.createElement('span',{style:{flex:1}},cadena(it.ref)+(cadena(it.asunto)?' · '+it.asunto:'')),
+          React.createElement('button',{style:{fontSize:11,padding:'4px 10px',borderRadius:8,border:'1px solid var(--border)',background:'rgba(255,255,255,.06)',color:'var(--text)',cursor:'pointer'},
+            onClick:function(){ decidir(it.id,'revocada',''); }},'Deshacer'));
+      })) : null]);
 };
 
 // Tarjeta del Home con las tareas que el correo sugiere (v5.71).
