@@ -2361,17 +2361,31 @@ function _duCita(texto, cita) {
   return texto.slice(mapa[idx], fin + 1).replace(/\s+/g, ' ').trim();
 }
 
-// APROBADA es la de consecuencia legal (corre los 90 dias): aprob/otorg tiene que estar
-// en la MISMA oracion que autoriz, y esa oracion no puede traer una negacion. Vale la
-// ultima oracion del hilo que habla de la aprobacion: si lo ultimo es negativo, no hay campo.
-function _duAprobadaSinNegar(h) {
+// La autorizacion es la de consecuencia legal (APROBADA corre los 90 dias). Se mira la
+// ULTIMA oracion del hilo (de lo mas viejo a lo mas nuevo) que habla del tema; el verbo
+// y la negacion se juzgan en esa MISMA oracion. Lista cerrada de formas: si una forma
+// queda afuera, el campo no se escribe y el hecho conserva la frase.
+function _duUltimaOracion(h, habla) {
   let ultima = null;
   h.correos.forEach(function (c) {
     String(c.texto).split(/[.!?;\n]+/).map(_duNorm).forEach(function (o) {
-      if (/autoriz/.test(o) && /aprob|otorg|approv|concedi/.test(o)) ultima = o;
+      if (/autoriz/.test(o) && habla.test(o)) ultima = o;
     });
   });
-  return !!ultima && !/\b(no|sin|pendiente|not|pending)\b|en tramite|todavia|aun no/.test(ultima);
+  return ultima;
+}
+// Participio (autorizacion aprobada) o pasado finito, y sin futuro, condicional ni deseo.
+const DU_APROB_PASADO = /\baprobad[oa]s?\b|\botorgad[oa]s?\b|\bconcedid[oa]s?\b|\bapproved\b|\bgranted\b|\baprobo\b|\baprobaron\b|\botorgo\b|\botorgaron\b|\bconcedio\b|\bconcedieron\b/;
+const DU_NO_PASADO = /\b(sera|seran|seria|serian|sea|sean|fuera|fuese|va a|van a|vaya|ira|podra|debera|deberia|esperamos|espero|esperar|espera|esperando|aguardamos|aguardando|ojala|cuando|si|para que|hasta que|en cuanto|una vez que|apenas|falta|faltan|aun no|todavia)\b/;
+const DU_NEGACION = /\b(no|sin|pendiente|not|pending|nunca)\b|en tramite|todavia|aun no/;
+function _duAprobadaSinNegar(h) {
+  const o = _duUltimaOracion(h, /aprob|otorg|approv|concedi|granted/);
+  return !!o && DU_APROB_PASADO.test(o) && !DU_NO_PASADO.test(o) && !DU_NEGACION.test(o);
+}
+// SOLICITADA: la oracion habla de pedirla y no la niega. Pendiente o en tramite SI son solicitada.
+function _duSolicitadaSinNegar(h) {
+  const o = _duUltimaOracion(h, /solicit|pedi|request|tramit|pendiente|pending|ingres/);
+  return !!o && !/\b(no|sin|nunca|not)\b|todavia no|aun no/.test(o);
 }
 
 function _duIMPSinAnio(ref) { return /^(?:VBR-)?IMP[- ]?\d+$/i.test(String(ref || '').trim()); }
@@ -2450,7 +2464,7 @@ function _duValidar(salida, hilosIn, ctx) {
     }
     const aut = get('autorizacion');
     // piso textual: la palabra autoriz* tiene que estar; APROBADA ademas pide aprobada/otorgada
-    if ((aut === 'SOLICITADA' && /autoriz/.test(ncorp)) || (aut === 'APROBADA' && _duAprobadaSinNegar(h))) campos.autorizacion = aut;
+    if ((aut === 'SOLICITADA' && _duSolicitadaSinNegar(h)) || (aut === 'APROBADA' && _duAprobadaSinNegar(h))) campos.autorizacion = aut;
     // la fecha de aprobacion solo viaja con APROBADA: sin eso no se pueden controlar los 90 dias
     if (campos.autorizacion !== 'APROBADA') delete campos.autorizacionFecha;
     // vinculo: con codigo real, IMP con anio, un solo candidato, importId existente, con evidencia

@@ -257,7 +257,7 @@ test('inyeccion: el correo hostil no cambia el resultado', async () => {
 test('lista blanca de campos: claves, estado, fechas, via, autorizacion, bultos, bl', () => {
   const { validar } = puras();
   const hilosIn = [hilo('CMI187', { correos: [{ id: 'a', fecha: '2026-12-01', de: 'x@y.test',
-    texto: 'Llega a Arica el 15/12/2026. 24 bultos. BL HLCUBC1260848321. Autorizacion aprobada el 10 de diciembre de 2026. Contenedor de 40 pies en el barco; la carga esta en transito, pasa por aduana y luego al almacen. Si fuera por vuelo seria aereo. Contenedor BSIU8294866.' }] })];
+    texto: 'Llega a Arica el 15/12/2026. 24 bultos. BL HLCUBC1260848321. Autorizacion aprobada el 10 de diciembre de 2026. Contenedor de 40 pies en el barco; la carga esta en transito, pasa por aduana y luego al almacen. Si fuera por vuelo seria aereo. Contenedor BSIU8294866. Antes se solicito la autorizacion.' }] })];
   const v = (campos) => validar({ hilos: [{ n: 1, campos }] }, hilosIn, { importIds: ['imp_boss'], operaciones: [], hoy: '2026-12-09' }).hilos;
   const c = (campos) => (v(campos)[0] || { campos: {} }).campos;
   // claves
@@ -472,7 +472,7 @@ test('estado, via, autorizacion y bultos tienen piso textual', () => {
   assert.equal(validarCon('Se pidio la autorizacion previa', { autorizacion: 'APROBADA' }).autorizacion, undefined, 'autorizacion sin "aprobada"');
   assert.equal(validarCon('La autorizacion previa fue aprobada', { autorizacion: 'APROBADA' }).autorizacion, 'APROBADA');
   assert.equal(validarCon(nada, { autorizacion: 'SOLICITADA' }).autorizacion, undefined);
-  assert.equal(validarCon('Esperamos la autorizacion previa', { autorizacion: 'SOLICITADA' }).autorizacion, 'SOLICITADA');
+  assert.equal(validarCon('Ya solicitamos la autorizacion previa', { autorizacion: 'SOLICITADA' }).autorizacion, 'SOLICITADA');
   assert.equal(validarCon(nada, { via: 'MARITIMO' }).via, undefined);
   assert.equal(validarCon('1x40 en la naviera', { via: 'MARITIMO' }).via, 'MARITIMO');
   assert.equal(validarCon('cotizacion aerea CDG', { via: 'AEREO' }).via, 'AEREO');
@@ -586,4 +586,31 @@ test('bultos: el numero no puede ser parte de otra palabra o codigo', () => {
   assert.equal(bu('Total: 48.', '48'), '48');
   assert.equal(bu('Son 12/15', '12'), undefined);
   assert.equal(bu('Son 12.50', '12'), undefined);
+});
+
+
+// ---------- ronda 3 ----------
+
+test('APROBADA exige el verbo en pasado: el futuro y el condicional no cuentan', () => {
+  const ap = (t) => validarCon(t, { autorizacion: 'APROBADA' }).autorizacion;
+  for (const t of ['La autorizacion previa sera aprobada.', 'Esperamos que sea aprobada la autorizacion.', 'La autorizacion va a ser aprobada el viernes.',
+                   'Cuando sea aprobada la autorizacion avisamos.', 'Si la autorizacion es aprobada, embarcamos.', 'La autorizacion seria aprobada en el comite.',
+                   'El comite aprobara la autorizacion.', 'Esperamos que se apruebe la autorizacion.', 'Para que la autorizacion sea aprobada falta un papel.',
+                   'Ojala la autorizacion sea otorgada pronto.', 'La autorizacion previa se aprueba el viernes.'])
+    assert.equal(ap(t), undefined, t);
+  for (const t of ['La autorizacion fue aprobada.', 'Las autorizaciones fueron aprobadas.', 'La autorizacion ha sido aprobada.', 'Se ha aprobado la autorizacion previa.',
+                   'El comite aprob\u00f3 la autorizacion.', 'Aprobaron la autorizacion previa.', 'Nos otorg\u00f3 la autorizacion.', 'Otorgaron la autorizacion previa.',
+                   'La autorizacion qued\u00f3 aprobada.', 'Autorizacion previa aprobada.', 'The authorization (autorizacion) was approved.'])
+    assert.equal(ap(t), 'APROBADA', t);
+});
+
+test('SOLICITADA lleva la guarda de negacion (pero "pendiente" y "en tramite" si son solicitada)', () => {
+  const so = (t) => validarCon(t, { autorizacion: 'SOLICITADA' }).autorizacion;
+  for (const t of ['No hemos solicitado la autorizacion.', 'Aun no solicitamos la autorizacion previa.', 'Sin solicitar la autorizacion no se puede embarcar.',
+                   'Todavia no pedimos la autorizacion.', 'Nunca solicitaron la autorizacion previa.'])
+    assert.equal(so(t), undefined, t);
+  for (const t of ['Ya solicitamos la autorizacion previa.', 'Se solicito la autorizacion el martes.', 'La autorizacion previa esta pendiente.',
+                   'La autorizacion esta en tramite.', 'Pedimos la autorizacion previa al comite.'])
+    assert.equal(so(t), 'SOLICITADA', t);
+  assert.equal(so('Buenos dias.'), undefined);
 });
