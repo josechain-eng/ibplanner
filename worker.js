@@ -896,6 +896,50 @@ async function handleRequest(request, env) {
       try { return json(JSON.parse(c), 200); } catch (err) { return json({ error: 'semana ilegible', propuestas: [] }, 200); }
     }
 
+    // POST /despacho-fondos  body {key, operaciones:[{operacion, aduanaBs, otrosBs, totalBs, tc, nivel, calculadoEl}]}
+    // GET  /despacho-fondos?key=<syncKey>  -> {operaciones, actualizado}
+    // Fondos para desaduanizar por OPERACION (nombre del calculo, no codigo de embarque).
+    // KV despfondos:<syncKey> (contrato: lo lee el analisis de despachos). nivel FIRME|SUPUESTO.
+    if (p === '/despacho-fondos' && request.method === 'POST') {
+      let b;
+      try { b = await request.json(); } catch (err) { return json({ error: 'JSON invalido' }, 200); }
+      const syncKey = (b && b.key) || '';
+      if (!syncKey) return json({ error: 'Falta key' }, 200);
+      if (!(await _syncKeyValida(env, syncKey))) return json({ error: 'Key no valida' }, 200);
+      if (!Array.isArray(b.operaciones)) return json({ error: 'operaciones tiene que ser una lista' }, 200);
+      if (b.operaciones.length > 40) return json({ error: 'demasiadas operaciones (max 40)' }, 200);
+      const vistas = {}, limpias = [];
+      for (let i = 0; i < b.operaciones.length; i++) {
+        const o = b.operaciones[i];
+        if (!o || typeof o.operacion !== 'string' || !o.operacion.trim()) return json({ error: 'operacion ' + (i + 1) + ': falta el nombre' }, 200);
+        const nombre = o.operacion.trim();
+        if (nombre.length > 120) return json({ error: 'operacion ' + (i + 1) + ': nombre demasiado largo' }, 200);
+        if (vistas[nombre]) return json({ error: 'operacion repetida: ' + nombre }, 200);
+        vistas[nombre] = true;
+        if (o.nivel !== 'FIRME' && o.nivel !== 'SUPUESTO') return json({ error: 'operacion ' + (i + 1) + ': nivel tiene que ser FIRME o SUPUESTO' }, 200);
+        const campos = ['aduanaBs', 'otrosBs', 'totalBs', 'tc'];
+        for (let k = 0; k < campos.length; k++) {
+          if (typeof o[campos[k]] !== 'number' || !isFinite(o[campos[k]])) return json({ error: 'operacion ' + (i + 1) + ': ' + campos[k] + ' tiene que ser un numero' }, 200);
+        }
+        limpias.push({ operacion: nombre, aduanaBs: o.aduanaBs, otrosBs: o.otrosBs, totalBs: o.totalBs, tc: o.tc,
+          nivel: o.nivel, calculadoEl: typeof o.calculadoEl === 'string' ? o.calculadoEl.slice(0, 40) : '' });
+      }
+      const actualizado = new Date().toISOString();
+      await env.LBP_KV.put('despfondos:' + syncKey, JSON.stringify({ operaciones: limpias, actualizado: actualizado }));
+      return json({ ok: true, operaciones: limpias.length, actualizado: actualizado }, 200);
+    }
+    if (p === '/despacho-fondos' && request.method === 'GET') {
+      const syncKey = url.searchParams.get('key') || '';
+      if (!syncKey) return json({ error: 'Falta key', operaciones: [] }, 200);
+      if (!(await _syncKeyValida(env, syncKey))) return json({ error: 'Key no valida', operaciones: [] }, 200);
+      const c = await env.LBP_KV.get('despfondos:' + syncKey);
+      if (!c) return json({ operaciones: [], actualizado: null }, 200);
+      try {
+        const j = JSON.parse(c);
+        return json({ operaciones: Array.isArray(j.operaciones) ? j.operaciones : [], actualizado: j.actualizado || null }, 200);
+      } catch (err) { return json({ error: 'fondos ilegibles', operaciones: [] }, 200); }
+    }
+
     // GET /mkt-decisions?key=<syncKey>&semana=AAAA-Sxx  -> lista mktDecididas de esa semana
     if (p === '/mkt-decisions' && request.method === 'GET') {
       const syncKey = url.searchParams.get('key') || '';
