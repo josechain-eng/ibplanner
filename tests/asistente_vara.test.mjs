@@ -207,6 +207,26 @@ test('la linea de aduana lleva los tributos en Bs, como _lbpAlertas', () => {
   });
 });
 
+test('el aviso de aduana del celular formatea los tributos con la MISMA regla que la app (centavos solo si los hay)', () => {
+  const html = fs.readFileSync(path.join(raiz, 'LifeBusinessPlanner2026.html'), 'utf8');
+  const i = html.indexOf('window._despBs = function');
+  assert.ok(i > 0, 'no encuentro _despBs en el HTML');
+  const appBs = new Function('var window = {};\n' + html.slice(i, html.indexOf('\n};\n', i) + 4) + '\nreturn window._despBs;')();
+  const aviso = (t) => _asisDetectar({ imports: [{ id: 'i1', limiteAduana: '2026-11-25', tributos: t }] }, MARTES)[0].texto;
+  assert.ok(aviso('1234,56').endsWith(' \u00b7 Bs 1.234,56'), aviso('1234,56'));
+  assert.ok(aviso(1234.56).endsWith(' \u00b7 Bs 1.234,56'), 'con numero suelto');
+  assert.ok(aviso(0.44).endsWith(' \u00b7 Bs 0,44'), aviso(0.44));
+  assert.ok(aviso(1234).endsWith(' \u00b7 Bs 1.234'), 'sin centavos, entero');
+  assert.ok(aviso(1234.5).endsWith(' \u00b7 Bs 1.234,50'));
+  // paridad con la app sobre muchos valores, incluido el ruido de coma flotante
+  const valores = [0.44, 1.5, 5, 99.99, 1234.56, 12500, 14341, 123456789.12, 1235.0000000000002, 0.1 + 0.2, 100.1 + 200.2 - 300.3 + 5, 1000.4, 2500.05];
+  for (const v of valores) {
+    const esperado = appBs(v);
+    const txt = aviso(v);
+    assert.ok(txt.endsWith(' \u00b7 Bs ' + esperado), 'la app dice ' + esperado + ' y el celular ' + txt);
+  }
+});
+
 test('la alarma de hoy dice hace cuantas horas sono, como _lbpAlertas', () => {
   // MARTES = 12:00 de Bolivia. Una alarma de las 8:00 sono hace 4 horas.
   const t = (dt) => ({ id: 'a', title: 'Pagar Mango', status: 'INBOX', alarm: { enabled: true, datetime: dt } });

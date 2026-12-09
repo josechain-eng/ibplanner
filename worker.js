@@ -3597,7 +3597,14 @@ function _asisDetectar(data, nowMs) {
   // Separador de miles explicito: el HTML delega en toLocaleString (y el
   // navegador de Pepe, en espanol, pone el punto), pero el Worker no tiene
   // locale del usuario y "14,341" se leeria como catorce con 341.
-  var miles = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); };
+  // 9-dic-2026: MISMA regla que window._despBs de la app (punto de miles, coma decimal, centavos solo si los
+  // hay; se redondea a centavos antes de decidir, por el ruido de coma flotante). Fijada por una prueba de
+  // paridad en tests/asistente_vara.test.mjs: si una cambia, la otra tiene que cambiar.
+  var miles = function (n) {
+    var d = Math.round(Math.abs(n) * 100) % 100 !== 0 ? 2 : 0;
+    var p = Math.abs(n).toFixed(d).split('.');
+    return (n < 0 ? '-' : '') + p[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (d ? ',' + p[1] : '');
+  };
   var hoyBo = new Date(nowMs - BO);
   var hoyDia = Date.UTC(hoyBo.getUTCFullYear(), hoyBo.getUTCMonth(), hoyBo.getUTCDate());
   var adu = [];
@@ -3616,7 +3623,7 @@ function _asisDetectar(data, nowMs) {
     // La cifra de tributos es lo que le da un dato verificable al item de aduana
     // (y viaja en el cuerpo del push de la regla dura). _lbpAlertas la pone; este
     // detector la habia perdido.
-    var trib = Math.round(aNumero(imp.tributos));
+    var trib = aNumero(imp.tributos);
     adu.push({ id: 'aduana_' + imp.id, tipo: 'aduana', ruta: 'imports', refId: imp.id,
       texto: marca + ' ' + (imp.season || 'despacho') + ' - aduana ' + cuando
         + (trib ? ' \u00b7 Bs ' + miles(trib) : ''), dias: d,
