@@ -3512,6 +3512,45 @@ window._despLineaIA = function(imp, clients, fondos, ahoraMs){
     + (au ? ' | Autorizacion previa' + (i.via ? ' (' + i.via + ')' : '') + ': ' + au.texto : '')
     + (i.notes ? ' | Obs:' + i.notes : '');
 };
+// Lo que queda en `imports` al guardar el formulario de un despacho. Devuelve la lista NUEVA.
+//  · `data`: el estado de AHORA (lo que ve `setData`), no la foto de cuando se abrio el modal.
+//  · `previo`: esa foto (el item tal como estaba al abrir), o null si el despacho es nuevo.
+//  · `idEdit`: null si es nuevo.
+// Dos reglas, las dos medidas el 9-dic-2026:
+//  1. La lista sale de `data.imports`. Con la foto del closure, un despacho creado en el
+//     celular mientras el modal estaba abierto desaparecia al guardar.
+//  2. Solo se escriben los campos que la persona CAMBIO respecto de `previo`. Lo que no toco
+//     queda como esta ahora: asi la ETA que el celular aplico --y que el pull de 60 s ya
+//     trajo-- no se pisa. Era un borrado PERMANENTE: `_stampUpdatedAt` le pone updatedAt
+//     fresco al blob local y ese lado gana el merge.
+// Si el despacho que se estaba editando ya no esta en `data` (lo borraron en el otro lado),
+// se vuelve a poner adelante: perder lo que la persona acaba de escribir es peor.
+window._despFormGuardar = function(data, form, previo, idEdit, nuevoId){
+  var d = (data && typeof data === 'object') ? data : {};
+  var f = (form && typeof form === 'object') ? form : {};
+  var lista = Array.isArray(d.imports) ? d.imports.filter(function(x){ return x && typeof x === 'object'; }) : [];
+  var id = idEdit || nuevoId;
+  var ahora = idEdit ? (lista.filter(function(x){ return x.id === idEdit; })[0] || null) : null;
+  var antes = (previo && typeof previo === 'object') ? previo : null;
+  var FIJOS = {id:1, embarque:1, operacion:1, embarqueAuto:1};
+  var cambio = function(k){ return !antes || f[k] !== antes[k]; };
+  var imp = Object.assign({}, ahora || {});
+  Object.keys(f).forEach(function(k){
+    if (FIJOS[k]) return;
+    if (cambio(k) || !(k in imp)) imp[k] = f[k];
+  });
+  imp.id = id;
+  // embarque y operacion: normalizados por _despFichaForm (lo que escribe una persona deja de
+  // ser "inferido"). Solo si la persona los toco; si no, queda lo que haya ahora en `data`,
+  // con su marca de quien lo puso.
+  if (!antes || cambio('embarque') || cambio('operacion')) {
+    var fe = window._despFichaForm(f, ahora);
+    imp.embarque = fe.embarque; imp.operacion = fe.operacion;
+    if ('embarqueAuto' in fe) imp.embarqueAuto = fe.embarqueAuto; else delete imp.embarqueAuto;
+  }
+  var hay = !!idEdit && lista.some(function(x){ return x.id === idEdit; });
+  return hay ? lista.map(function(x){ return x.id === idEdit ? imp : x; }) : [imp].concat(lista);
+};
 // El CSV de Despachos. Una coma o un salto de linea escritos a mano no corren las columnas.
 window._despCsv = function(lista, clients, fondos, ahoraMs){
   var cab = ['Franquicia','Temporada','Prendas','Monto ($US)','Estado','Despacho','ETA Arica','ETA Aduana','ETA Almacén','Límite Aduana','Tributos Bs','Bultos','Recibido','Observaciones','Vía','Autorización previa','Autorización aprobada el','Embarque','Operación','Fondos calculados Bs (por operación; solo en la primera fila de cada una)','Nivel del cálculo'];
@@ -22996,15 +23035,12 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
   var P = window._despPantalla(data, iFondos, _ahora, {marca:iFilter, estado:iStatusF});
   var filtered = P.lista.map(function(r){ return r.imp; });
   var saveImport = function() {
-    var imp = Object.assign({}, iForm, {id: iEdit ? iEdit.id : 'imp_'+Date.now()});
-    // embarque y operacion: normalizados; lo que escribe una persona queda "fijado por una persona"
-    var _fe = window._despFichaForm(iForm, iEdit);
-    imp.embarque = _fe.embarque; imp.operacion = _fe.operacion;
-    if ('embarqueAuto' in _fe) imp.embarqueAuto = _fe.embarqueAuto; else delete imp.embarqueAuto;
-    var newImports = iEdit
-      ? imports.map(function(x){return x.id===iEdit.id ? imp : x;})
-      : [imp].concat(imports);
-    setData(function(d){return Object.assign({},d,{imports:newImports});});
+    // Todo adentro de setData y leyendo `d.imports`: `imports` es la foto de cuando se abrio
+    // el modal y pisaba lo que el celular aplico en ese rato (ver window._despFormGuardar).
+    var _idEd = iEdit ? iEdit.id : null, _nuevoId = 'imp_'+Date.now();
+    setData(function(d){
+      return Object.assign({}, d, {imports: window._despFormGuardar(d, iForm, iEdit, _idEd, _nuevoId)});
+    });
     setIModal(false); setIEdit(null); setIForm(emptyForm);
   };
   var deleteImport = function(id) {

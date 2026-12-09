@@ -32,7 +32,7 @@ const win = {};
 const FUNCIONES = ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar',
   '_despAplicar', '_despEscribe', '_despItemId', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch', '_tpFiltrar',
   '_despClaveEmb', '_despClaveOp', '_despBs', '_despMarcaDe', '_despFondosNorm', '_despFondosTraer', '_despFondoDe', '_despFondoVista', '_despTributos', '_despTributosMarcas',
-  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular', '_despPantalla', '_despLineaIA'];
+  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular', '_despPantalla', '_despLineaIA', '_despFormGuardar'];
 for (const n of FUNCIONES) {
   new Function('window', '_impAutoriz', '_impHoy', '_impNum', '_impDiasLimite', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy, _impNum, _impDiasLimite);
 }
@@ -69,6 +69,8 @@ const imp = (o) => Object.assign({ id: 'imp_1', clientId: 'cl_boss', status: 'EN
 const hecho = (id, tx, f, emb) => ({ id: 'dh_' + id, embarque: emb || 'CMI187', msgId: 'm' + id, fecha: f || '2026-12-01', texto: tx });
 const ficha = (i, data, f) => win._despFichaVista(i, data || { imports: [i], clients, despachoHechos: [] }, f || sinFondos(), AHORA);
 const pintar = (vm) => montar('DespachoFicha', { vm });
+// El `emptyForm` REAL de ImportsScreen (no una copia): si gana un campo, la prueba lo ve.
+const emptyFormDesp = () => new Function('return ' + corte('var emptyForm = {', '};').replace('var emptyForm = ', '').replace(/;$/, ''))();
 
 test('las piezas de la ficha estan en el HTML, cada una con su cierre', () => {
   for (const n of FUNCIONES) assert.equal(typeof win[n], 'function', n);
@@ -882,7 +884,11 @@ test('la ficha abierta recibe el despacho elegido, con sus fondos, y no un vacio
 // ---------------------------------------------------------------------------
 const IMPORTS = corte('var ImportsScreen = function ImportsScreen(', '\n};\n');
 test('ImportsScreen esta conectada a las funciones de la ficha (lectura del fuente)', () => {
-  for (const s of ['window._despPantalla(data, iFondos,', 'window._despFichaForm(', 'window._despFondosTraer(', 'setIFondos(r)',
+  // Desde A4 (9-dic-2026) el guardado del formulario pasa por window._despFormGuardar, que es
+  // quien normaliza embarque/operacion con _despFichaForm: el cableado subio un nivel.
+  assert.ok(corte('window._despFormGuardar = function', '\n};\n').includes('window._despFichaForm('),
+    '_despFormGuardar dejo de normalizar el embarque');
+  for (const s of ['window._despPantalla(data, iFondos,', 'window._despFormGuardar(', 'window._despFondosTraer(', 'setIFondos(r)',
     'P.ficha(iFicha)', 'P.campo(iForm)', 'P.csv', 'P.resumen', 'P.lista', 'onFicha:setIFicha',
     'React.createElement(DespachoFicha', 'React.createElement(CampoTributos', 'React.createElement(AccionesDespacho', 'React.createElement(DespachosSinVincular']) {
     assert.ok(IMPORTS.includes(s), 'falta: ' + s);
@@ -918,4 +924,88 @@ test('ImportsScreen arma el contexto de la IA con _despLineaIA y no con imp.trib
   const ctx = src.slice(src.indexOf('DESPACHOS REGISTRADOS EN SISTEMA'), src.indexOf('var systemPrompt'));
   assert.ok(ctx.includes('_despLineaIA'), 'el contexto no pasa por la funcion pura');
   assert.ok(!ctx.includes('imp.tributos'), 'el contexto sigue leyendo imp.tributos a mano');
+});
+
+// ---------------------------------------------------------------------------
+// A4: guardar el formulario no se come lo que llego mientras el modal estaba abierto
+// ---------------------------------------------------------------------------
+// Escenario medido: Pepe abre el modal en la Mac; el celular aplica «ETA Arica 15-12 ·
+// MARITIMO»; el pull de 60 s la trae; Pepe guarda. Antes: `imports` del closure (la foto de
+// cuando se abrio el modal) + `setData` que ignoraba `d` -> se pisaba la ETA y se caia el
+// despacho creado en el celular en ese rato. Y era PERMANENTE: `_stampUpdatedAt` le pone
+// updatedAt fresco, asi que el borrado local gana el merge.
+const foto = () => imp({ etaArica: '', via: '', notes: 'nota vieja' });
+// `d` es el estado de AHORA (el pull ya trajo lo del celular); `previo` es la foto del modal.
+const guardar = (d, form, previo, idEdit) => win._despFormGuardar(d, form, previo, idEdit, 'imp_nuevo');
+
+test('A4: guardar no pisa el campo que el celular aplico y la persona no toco', () => {
+  const previo = foto();
+  const delCel = Object.assign({}, previo, { etaArica: '2026-12-15', via: 'MARITIMO' });
+  const d = { imports: [delCel], clients };
+  // Pepe solo cambio las observaciones
+  const form = Object.assign({}, previo, { notes: 'nota nueva' });
+  const out = guardar(d, form, previo, 'imp_1');
+  assert.equal(out.length, 1);
+  assert.equal(out[0].notes, 'nota nueva', 'lo que la persona escribio SI se guarda');
+  assert.equal(out[0].etaArica, '2026-12-15', 'se pisa la ETA que aplico el celular');
+  assert.equal(out[0].via, 'MARITIMO', 'se pisa la via que aplico el celular');
+});
+
+test('A4: la lista sale de los datos de AHORA, no de la foto del modal', () => {
+  const previo = foto();
+  // el celular creo otro despacho mientras el modal estaba abierto
+  const otro = imp({ id: 'imp_cel', operacion: 'AEREO', embarque: 'CMI900' });
+  const d = { imports: [previo, otro], clients };
+  const out = guardar(d, Object.assign({}, previo, { notes: 'x' }), previo, 'imp_1');
+  assert.deepEqual(out.map((x) => x.id).sort(), ['imp_1', 'imp_cel'], 'se cayo el despacho del celular');
+});
+
+test('A4: lo que la persona SI cambio se escribe, incluido vaciar un campo', () => {
+  const previo = imp({ etaArica: '2026-12-20', notes: 'algo' });
+  const d = { imports: [Object.assign({}, previo)], clients };
+  const out = guardar(d, Object.assign({}, previo, { etaArica: '2026-12-28', notes: '' }), previo, 'imp_1');
+  assert.equal(out[0].etaArica, '2026-12-28');
+  assert.equal(out[0].notes, '', 'vaciar un campo a proposito tiene que guardarse');
+});
+
+test('A4: un despacho nuevo se crea con su id y adelante de la lista', () => {
+  const d = { imports: [imp({ id: 'imp_viejo' })], clients };
+  const form = Object.assign({}, emptyFormDesp(), { clientId: 'cl_boss', season: 'PF27', embarque: 'imp-052-26', operacion: 'OP1' });
+  const out = guardar(d, form, null, null);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].id, 'imp_nuevo');
+  assert.equal(out[0].season, 'PF27');
+  assert.equal(out[0].embarque, 'IMP-052-26', 'el codigo se guarda en su forma canonica');
+  assert.equal(out[0].embarqueAuto, false, 'escrito por una persona');
+  assert.equal(out[1].id, 'imp_viejo');
+});
+
+test('A4: embarque y operacion siguen la misma regla, y no se pisa el embarque inferido', () => {
+  const previo = imp({ embarque: '', operacion: '', embarqueAuto: undefined });
+  delete previo.embarqueAuto;
+  const inferido = Object.assign({}, previo, { embarque: 'CMI187', embarqueAuto: true });
+  const d = { imports: [inferido], clients };
+  // la persona no toco el embarque: queda el inferido, con su marca
+  const a = guardar(d, Object.assign({}, previo, { notes: 'x' }), previo, 'imp_1');
+  assert.equal(a[0].embarque, 'CMI187');
+  assert.equal(a[0].embarqueAuto, true, 'el embarque inferido no puede pasar a "fijado por una persona"');
+  // la persona SI lo escribio: pasa a fijado por una persona
+  const b = guardar(d, Object.assign({}, previo, { embarque: 'cmi 300' }), previo, 'imp_1');
+  assert.equal(b[0].embarque, 'CMI300');
+  assert.equal(b[0].embarqueAuto, false);
+});
+
+test('A4: no se cae con datos ausentes o de otro tipo', () => {
+  assert.deepEqual(win._despFormGuardar(null, null, null, null, 'imp_n').map((x) => x.id), ['imp_n']);
+  assert.deepEqual(win._despFormGuardar({ imports: 'x' }, {}, null, null, 'imp_n').map((x) => x.id), ['imp_n']);
+  assert.deepEqual(win._despFormGuardar({ imports: [null, imp()] }, {}, null, null, 'imp_n').map((x) => x.id), ['imp_n', 'imp_1']);
+});
+
+test('A4: ImportsScreen guarda con _despFormGuardar dentro de setData, leyendo d.imports', () => {
+  const src = corte('var ImportsScreen = function ImportsScreen(', '\n};\n');
+  const sv = src.slice(src.indexOf('var saveImport = function'), src.indexOf('var deleteImport = function'));
+  assert.ok(sv.includes('_despFormGuardar'), 'saveImport no usa la funcion pura');
+  assert.ok(/setData\(function\(d\)/.test(sv), 'setData sigue ignorando `d`');
+  assert.ok(sv.includes('d.imports'), 'saveImport no lee d.imports');
+  assert.ok(!/\bimports\.map\(|\[imp\]\.concat\(imports\)/.test(sv), 'saveImport sigue usando la foto del closure');
 });
