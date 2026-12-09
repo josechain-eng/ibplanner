@@ -412,15 +412,32 @@ test('operacion null dentro de la lista se rechaza', () => rechaza([null], /nomb
 
 // ronda 4
 test('el duplicado se detecta aunque el invisible venga en el primero', () => rechaza([op('Man\u200bgo'), op('Mango')], /repetida/));
-test('los centavos se guardan y se recuperan sin redondear (1234,56 en las tres partes)', async () => {
-  const env = entorno();
-  assert.equal((await post(env, { key: 'lbp_x', operaciones: [op('A', { aduanaBs: 1000.11, otrosBs: 234.45, totalBs: 1234.56 })] })).ok, true);
-  for (const o of [JSON.parse(env.kv.get(K)).operaciones[0], (await get(env, '/despacho-fondos?key=lbp_x')).operaciones[0]]) {
-    assert.equal(o.aduanaBs, 1000.11);
-    assert.equal(o.otrosBs, 234.45);
-    assert.equal(o.totalBs, 1234.56);
+// Valores elegidos porque floor/trunc de x*100 pierden un centavo (p. ej. 0.29*100 = 28.999...); con 1234,56 no fallaban.
+const TRAMPAS = [[0.29, 4.06, 4.35], [0.29, 0.29, 0.58], [0.29, 2.03, 2.32], [0.57, 0.58, 1.15], [1.15, 1.13, 2.28], [4.35, 0.29, 4.64]];
+test('las trampas elegidas pierden un centavo con floor y con trunc (la prueba puede fallar)', () => {
+  for (const [a, b, t] of TRAMPAS) for (const x of [a, b, t]) {
+    assert.notEqual(Math.floor(x * 100) / 100, x, 'floor no pierde ' + x);
   }
 });
+for (const [a, b, t] of TRAMPAS) {
+  test('los centavos se guardan y se recuperan sin tocar: ' + a + ' + ' + b + ' = ' + t, async () => {
+    const env = entorno();
+    assert.equal((await post(env, { key: 'lbp_x', operaciones: [op('A', { aduanaBs: a, otrosBs: b, totalBs: t })] })).ok, true);
+    for (const o of [JSON.parse(env.kv.get(K)).operaciones[0], (await get(env, '/despacho-fondos?key=lbp_x')).operaciones[0]]) {
+      assert.equal(o.aduanaBs, a);
+      assert.equal(o.otrosBs, b);
+      assert.equal(o.totalBs, t);
+    }
+  });
+}
+test('1234,56 tambien se guarda tal cual', async () => {
+  const o = (await guarda([op('A', { aduanaBs: 1000.11, otrosBs: 234.45, totalBs: 1234.56 })])).op[0];
+  assert.deepEqual([o.aduanaBs, o.otrosBs, o.totalBs], [1000.11, 234.45, 1234.56]);
+});
+test('tc entre 0 y 1 se acepta y se guarda', async () => {
+  assert.equal((await guarda([op('A', { tc: 0.5 })])).op[0].tc, 0.5);
+});
+test('calculadoEl con punto y sin digitos de fraccion se rechaza', () => rechaza([op('A', { calculadoEl: hoyISO() + 'T08:30:00.' })], /calculadoEl/));
 test('el tipo de cambio se guarda con sus decimales', async () => {
   assert.equal((await guarda([op('A', { tc: 6.9612 })])).op[0].tc, 6.9612);
 });
