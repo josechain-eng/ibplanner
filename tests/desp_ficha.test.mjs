@@ -823,7 +823,7 @@ function renderImports({ data, filtro = '', estado = '', fondosEstado, ficha: fi
     _impNum, _impAutoriz, _impHoy, _impDiasLimite, _slicedToArray: (a) => a }, marcas);
   // El ambito NO inventa nada: solo los nombres de la lista explicita; el resto (undefined, NaN, Date, Math...) cae
   // a los globales reales de Node. Un nombre que falte da ReferenceError, que es lo que debe pasar.
-  const ambito = new Proxy(globales, { has: (t, k) => typeof k === 'string' && k in t, get: (t, k) => (typeof k === 'symbol' ? undefined : t[k]) });
+  const ambito = new Proxy(globales, { has: (t, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(t, k), get: (t, k) => (typeof k === 'symbol' ? undefined : t[k]) });
   const Comp = new Function('__a', 'with (__a) { ' + IMPORTS_SRC + '; return ImportsScreen; }')(ambito);
   const arbol = Comp({ data, setData: () => {} });
   return { arbol, portapapeles, marcas };

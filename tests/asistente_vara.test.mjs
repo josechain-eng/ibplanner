@@ -218,8 +218,10 @@ test('el aviso de aduana del celular formatea los tributos con la MISMA regla qu
   assert.ok(aviso(0.44).endsWith(' \u00b7 Bs 0,44'), aviso(0.44));
   assert.ok(aviso(1234).endsWith(' \u00b7 Bs 1.234'), 'sin centavos, entero');
   assert.ok(aviso(1234.5).endsWith(' \u00b7 Bs 1.234,50'));
+  assert.ok(aviso(-1234.56).endsWith(' \u00b7 Bs -1.234,56'), aviso(-1234.56));
   // paridad con la app sobre muchos valores, incluido el ruido de coma flotante
-  const valores = [0.44, 1.5, 5, 99.99, 1234.56, 12500, 14341, 123456789.12, 1235.0000000000002, 0.1 + 0.2, 100.1 + 200.2 - 300.3 + 5, 1000.4, 2500.05];
+  const valores = [0.44, 1.5, 5, 99.99, 1234.56, 12500, 14341, 123456789.12, 1235.0000000000002, 0.1 + 0.2, 100.1 + 200.2 - 300.3 + 5, 1000.4, 2500.05,
+    -1234, -1234.56, -0.44, -5, -123456789.12];   // el signo tambien: lo escribe una persona a mano
   for (const v of valores) {
     const esperado = appBs(v);
     const txt = aviso(v);
