@@ -22211,11 +22211,11 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧳 Bultos'),React.createElement('input',{placeholder:'Cantidad de bultos',type:'number',value:iForm.bultos,onChange:function(e){setIForm(function(f){return Object.assign({},f,{bultos:e.target.value});})}})),
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'🧾 Tributos Bs'),React.createElement('input',{placeholder:'Tributos en Bs',type:'number',value:iForm.tributos,onChange:function(e){setIForm(function(f){return Object.assign({},f,{tributos:e.target.value});})}}))
         ),
-        React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8}},
+        React.createElement('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:8}},
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'Vía'),
             React.createElement('select',{value:iForm.via||'',onChange:function(e){setIForm(function(f){return Object.assign({},f,{via:e.target.value});})}},
               React.createElement('option',{value:''},'—'),React.createElement('option',{value:'AEREO'},'✈️ Aéreo'),React.createElement('option',{value:'MARITIMO'},'🚢 Marítimo'))),
-          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'#FF9800',fontWeight:700}},'🛂 Autorización previa'),
+          React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'#FF9800',fontWeight:700,whiteSpace:'nowrap'}},'🛂 Autorización'),
             React.createElement('select',{value:iForm.autorizacion||'',onChange:function(e){setIForm(function(f){return Object.assign({},f,{autorizacion:e.target.value});})}},
               React.createElement('option',{value:''},'Sin pedir'),React.createElement('option',{value:'SOLICITADA'},'Solicitada'),React.createElement('option',{value:'APROBADA'},'Aprobada'))),
           React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},'Aprobada el'),React.createElement('input',{type:'date',value:iForm.autorizacionFecha||'',onChange:function(e){setIForm(function(f){return Object.assign({},f,{autorizacionFecha:e.target.value});})}}))

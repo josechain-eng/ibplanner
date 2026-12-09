@@ -127,7 +127,7 @@ test('el asistente la manda como senal y el Home como alerta', () => {
 });
 
 test('la tarjeta y el formulario del despacho la muestran', () => {
-  assert.ok(html.includes("'🛂 Autorización previa'"), 'casilla en el formulario');
+  assert.ok(html.includes("'🛂 Autorización'),"), 'casilla en el formulario');
   assert.ok(html.includes("value:'MARITIMO'"), 'via maritimo en el formulario');
   assert.ok(html.includes("via:'',autorizacion:'',autorizacionFecha:''"), 'campos nuevos en el formulario vacio');
   assert.ok(/_impAutoriz\(imp,_impHoy\(\)\)/.test(html), 'la tarjeta del despacho llama a la regla');
