@@ -34,6 +34,7 @@ const hilo = (o) => Object.assign({ ref: 'CMI187', asunto: 'CMI187 llegada', con
   hechos: [{ msgId: 'm1', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }], campos: { etaArica: '2026-12-20' },
   vinculo: { importId: 'imp_1', porque: 'CMI187 = Hugo Boss, September 26' }, operacion: '' }, o || {});
 const res = (...hs) => ({ hilos: hs });
+const idDe = (h) => win._despItemId(h, HOY);
 
 // ---- React de mentira: createElement devuelve el arbol; useState sale de una cola ----
 function render(data, estados, extra) {
@@ -588,30 +589,30 @@ test('despDecididos viaja en _SYNC_LISTS, y la mezcla real une las decisiones de
 });
 
 test('el id de un item es de CONTENIDO: lo que se escribe (ref, campos, importId, operacion); con campos las citas NO cuentan', () => {
-  const base = win._despItemId(hilo());
+  const base = idDe(hilo());
   assert.ok(base.startsWith('CMI187|'), base);
-  assert.equal(win._despItemId(hilo()), base, 'determinista');
-  assert.equal(win._despItemId(hilo({ asunto: 'otro asunto' })), base, 'el asunto no se escribe en ningun lado');
-  assert.notEqual(win._despItemId(hilo({ operacion: 'otra' })), base, 'la operacion SI se graba en el despacho');
-  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-21' } })), base, 'otra fecha');
-  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), base, 'otro campo');
-  assert.equal(win._despItemId(hilo({ hechos: [{ msgId: 'm1', fecha: '2026-12-01', texto: 'otra frase' }] })), base, 'otra redaccion de la cita: mismo id');
-  assert.equal(win._despItemId(hilo({ hechos: [{ msgId: 'm2', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }] })), base, 'otro tramo de otro correo: mismo id');
-  assert.equal(win._despItemId(hilo({ hechos: [] })), base, 'sin citas: mismo id');
-  assert.equal(win._despItemId(hilo({ hechos: [{ msgId: 'a', texto: 'uno' }, { msgId: 'b', texto: 'dos' }, null] })), base, 'mas citas: mismo id');
-  assert.notEqual(win._despItemId(hilo({ ref: 'CMI188' })), base);
-  assert.equal(win._despItemId(hilo({ campos: { bultos: '4', etaArica: '2026-12-20' } })), win._despItemId(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), 'ni el de los campos');
+  assert.equal(idDe(hilo()), base, 'determinista');
+  assert.equal(idDe(hilo({ asunto: 'otro asunto' })), base, 'el asunto no se escribe en ningun lado');
+  assert.notEqual(idDe(hilo({ operacion: 'otra' })), base, 'la operacion SI se graba en el despacho');
+  assert.notEqual(idDe(hilo({ campos: { etaArica: '2026-12-21' } })), base, 'otra fecha');
+  assert.notEqual(idDe(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), base, 'otro campo');
+  assert.equal(idDe(hilo({ hechos: [{ msgId: 'm1', fecha: '2026-12-01', texto: 'otra frase' }] })), base, 'otra redaccion de la cita: mismo id');
+  assert.equal(idDe(hilo({ hechos: [{ msgId: 'm2', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }] })), base, 'otro tramo de otro correo: mismo id');
+  assert.equal(idDe(hilo({ hechos: [] })), base, 'sin citas: mismo id');
+  assert.equal(idDe(hilo({ hechos: [{ msgId: 'a', texto: 'uno' }, { msgId: 'b', texto: 'dos' }, null] })), base, 'mas citas: mismo id');
+  assert.notEqual(idDe(hilo({ ref: 'CMI188' })), base);
+  assert.equal(idDe(hilo({ campos: { bultos: '4', etaArica: '2026-12-20' } })), idDe(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), 'ni el de los campos');
   for (const raro of [{ hechos: [null, 5, 'x', [], {}] }, { campos: null }, { campos: 'x' }, { hechos: 'x' }, { ref: undefined }])
-    assert.equal(typeof win._despItemId(Object.assign(hilo(), raro)), 'string');
+    assert.equal(typeof idDe(Object.assign(hilo(), raro)), 'string');
 });
 
 test('las dos direcciones del id: solo-citas NO lo cambia; un campo o el importId SI', () => {
-  const base = win._despItemId(hilo());
+  const base = idDe(hilo());
   const citas = [{ msgId: 'z9', fecha: '2026-12-03', texto: 'Llegamos a Arica pasado manana' }];
-  assert.equal(win._despItemId(hilo({ hechos: citas })), base);
-  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-21' } })), base);
-  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), base);
-  assert.notEqual(win._despItemId(hilo({ vinculo: { importId: 'imp_2', porque: 'p' } })), base);
+  assert.equal(idDe(hilo({ hechos: citas })), base);
+  assert.notEqual(idDe(hilo({ campos: { etaArica: '2026-12-21' } })), base);
+  assert.notEqual(idDe(hilo({ campos: { etaArica: '2026-12-20', bultos: '4' } })), base);
+  assert.notEqual(idDe(hilo({ vinculo: { importId: 'imp_2', porque: 'p' } })), base);
   // y por _despItems (la unica ruta que arma el id): otra redaccion de las citas no resucita lo descartado
   const d0 = datos();
   const d = datos({ despDecididos: [dec(win._despItems(res(hilo()), d0, HOY)[0].id, 'no')] });
@@ -623,18 +624,18 @@ test('id: sin campos, las citas SON lo que se escribe y entran al id; el cruce c
   const sin = (hechos, o) => hilo(Object.assign({ campos: {}, hechos }, o || {}));
   const c1 = [{ msgId: 'm1', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }];
   const c2 = [{ msgId: 'm2', fecha: '2026-12-02', texto: 'Se enviaron 12 bultos' }];
-  const base = win._despItemId(sin(c1));
-  assert.equal(win._despItemId(sin(c1)), base, 'determinista');
-  assert.notEqual(win._despItemId(sin(c2)), base, 'otra cita');
-  assert.notEqual(win._despItemId(sin(c1.concat(c2))), base, 'una cita de mas');
-  assert.notEqual(win._despItemId(sin([])), base, 'sin citas');
-  assert.equal(win._despItemId(sin(c1.concat(c2))), win._despItemId(sin(c2.concat(c1))), 'el orden no cuenta');
-  assert.equal(win._despItemId(sin(c1, { asunto: 'otro' })), base, 'el asunto sigue sin contar');
-  assert.notEqual(win._despItemId(sin(c1, { operacion: 'x' })), base, 'la operacion si');
-  assert.notEqual(win._despItemId(sin(c1, { vinculo: { importId: 'imp_2' } })), base, 'el importId si');
+  const base = idDe(sin(c1));
+  assert.equal(idDe(sin(c1)), base, 'determinista');
+  assert.notEqual(idDe(sin(c2)), base, 'otra cita');
+  assert.notEqual(idDe(sin(c1.concat(c2))), base, 'una cita de mas');
+  assert.notEqual(idDe(sin([])), base, 'sin citas');
+  assert.equal(idDe(sin(c1.concat(c2))), idDe(sin(c2.concat(c1))), 'el orden no cuenta');
+  assert.equal(idDe(sin(c1, { asunto: 'otro' })), base, 'el asunto sigue sin contar');
+  assert.notEqual(idDe(sin(c1, { operacion: 'x' })), base, 'la operacion si');
+  assert.notEqual(idDe(sin(c1, { vinculo: { importId: 'imp_2' } })), base, 'el importId si');
   // cruce: con campos y sin campos para el mismo ref, mismas citas, nunca el mismo id
-  assert.notEqual(win._despItemId(hilo({ hechos: c1 })), base);
-  assert.notEqual(win._despItemId(hilo({ campos: { etaArica: '2026-12-20' }, hechos: c1 })), win._despItemId(sin(c1)));
+  assert.notEqual(idDe(hilo({ hechos: c1 })), base);
+  assert.notEqual(idDe(hilo({ campos: { etaArica: '2026-12-20' }, hechos: c1 })), idDe(sin(c1)));
   // por _despItems: descartar una cita sin campos NO silencia una cita nueva y distinta
   const d0 = datos();
   const d = datos({ despDecididos: [dec(win._despItems(res(sin(c1)), d0, HOY)[0].id, 'no')] });
@@ -645,7 +646,7 @@ test('id: sin campos, las citas SON lo que se escribe y entran al id; el cruce c
 test('el item lleva su id, y un item decidido no se pinta', () => {
   const d = datos();
   const it = win._despItems(res(hilo()), d, HOY);
-  assert.equal(it[0].id, win._despItemId(hilo()));
+  assert.equal(it[0].id, idDe(hilo()));
   const dd = datos({ despDecididos: [dec(it[0].id, 'no')] });
   const arbol = render(dd, ['', it, '', null]);
   assert.ok(botones(arbol, '✗').length === 0, 'una fila descartada no se pinta');
@@ -980,15 +981,15 @@ test('con marca del servidor no se toca la hora local', async () => {
 
 // =========================== RONDA 3 ===========================
 test('el id incluye el importId: otro despacho, o con/sin vinculo, es OTRA propuesta; el porque no cuenta', () => {
-  const base = win._despItemId(hilo());
+  const base = idDe(hilo());
   const con = (importId) => hilo({ vinculo: { importId, porque: 'x' } });
-  assert.notEqual(win._despItemId(con('imp_2')), base, 'otro importId');
-  assert.notEqual(win._despItemId(hilo({ vinculo: null })), base, 'sin vinculo');
-  assert.notEqual(win._despItemId(hilo({ vinculo: { porque: 'solo texto' } })), base, 'vinculo sin importId');
-  assert.notEqual(win._despItemId(hilo({ vinculo: null })), win._despItemId(con('imp_2')));
-  assert.equal(win._despItemId(hilo({ vinculo: { importId: 'imp_1', porque: 'otro motivo' } })), base, 'el porque es texto del modelo, no contenido');
-  assert.notEqual(win._despItemId(hilo({ vinculo: { importId: '' } })), win._despItemId(hilo({ vinculo: null })), 'texto vacio no es "sin vinculo"');
-  assert.notEqual(win._despItemId(hilo({ vinculo: { importId: ['imp_1'] } })), base, 'un importId que no es texto no se confunde con el valido');
+  assert.notEqual(idDe(con('imp_2')), base, 'otro importId');
+  assert.notEqual(idDe(hilo({ vinculo: null })), base, 'sin vinculo');
+  assert.notEqual(idDe(hilo({ vinculo: { porque: 'solo texto' } })), base, 'vinculo sin importId');
+  assert.notEqual(idDe(hilo({ vinculo: null })), idDe(con('imp_2')));
+  assert.equal(idDe(hilo({ vinculo: { importId: 'imp_1', porque: 'otro motivo' } })), base, 'el porque es texto del modelo, no contenido');
+  assert.notEqual(idDe(hilo({ vinculo: { importId: '' } })), idDe(hilo({ vinculo: null })), 'texto vacio no es "sin vinculo"');
+  assert.notEqual(idDe(hilo({ vinculo: { importId: ['imp_1'] } })), base, 'un importId que no es texto no se confunde con el valido');
 });
 
 test('escenario: se descarta un vinculo mal adivinado a imp_1; el correcto (imp_2) vuelve a preguntar', () => {
@@ -1000,14 +1001,41 @@ test('escenario: se descarta un vinculo mal adivinado a imp_1; el correcto (imp_
   assert.equal(win._tpFiltrar(win._despItems(res(hilo()), d, HOY), decididas).length, 0, 'la misma sigue descartada');
 });
 
-test('la huella de los campos no se confunde por separadores ni por tipo', () => {
-  const id = (campos) => win._despItemId(hilo({ campos }));
-  assert.notEqual(id({ a: '1\nb=2' }), id({ a: '1', b: '2' }));
-  assert.notEqual(id({ a: null }), id({ a: 'null' }));
-  assert.notEqual(id({ a: [1, 2] }), id({ a: '1,2' }));
-  assert.notEqual(id({ a: { x: 1 } }), id({ a: { y: 1 } }));
-  assert.notEqual(id({ a: 1 }), id({ a: '1' }), 'numero y texto');
-  assert.equal(id({ b: '2', a: '1' }), id({ a: '1', b: '2' }), 'el orden de las claves sigue sin contar');
+test('la huella usa los campos VALIDOS: valores distintos dan ids distintos, el orden y el tipo del numero no', () => {
+  const id = (campos) => idDe(hilo({ campos }));
+  assert.notEqual(id({ bl: 'ABCDE-1' }), id({ bl: 'ABCDE-2' }));
+  assert.notEqual(id({ via: 'AEREO' }), id({ via: 'MARITIMO' }));
+  assert.notEqual(id({ bultos: '4' }), id({ bultos: '5' }));
+  assert.notEqual(id({ bl: 'ABCDE-1', bultos: '4' }), id({ bl: 'ABCDE-1' }));
+  assert.equal(id({ bultos: 4 }), id({ bultos: '4' }), 'el 4 numero y el "4" texto son el mismo dato');
+  assert.equal(id({ bultos: '4', bl: 'ABCDE-1' }), id({ bl: 'ABCDE-1', bultos: '4' }), 'el orden de las claves no cuenta');
+});
+
+test('campos que el gate RECHAZA no cuentan como campos: la propuesta es de citas y las citas entran al id', () => {
+  const c1 = [{ msgId: 'm1', fecha: '2026-12-01', texto: 'ETA Arica 20/12' }];
+  const c2 = [{ msgId: 'm2', fecha: '2026-12-02', texto: 'Se enviaron 12 bultos' }];
+  for (const malo of [{ etaArica: '2031-01-01' }, { etaArica: '2019-05-01' }, { etaArica: 'pronto' }, { bultos: '0' }, { bl: 'x' }, { via: 'TERRESTRE' }, { estado: 'RECIBIDO' }, { desconocido: 'x' }]) {
+    const con = (hechos) => hilo({ campos: malo, hechos });
+    assert.notEqual(idDe(con(c1)), idDe(con(c2)), 'otra cita debe cambiar el id con campos rechazados: ' + JSON.stringify(malo));
+    assert.equal(idDe(con(c1)), idDe(hilo({ campos: {}, hechos: c1 })), 'campos rechazados = sin campos');
+    assert.equal(idDe(con(c1)), idDe(hilo({ campos: { otro: 1 }, hechos: c1 })), 'ni importa cual rechazado');
+  }
+  // un campo rechazado junto a uno bueno: cuenta el bueno; las citas no
+  assert.equal(idDe(hilo({ campos: { bultos: '4', etaArica: '2031-01-01' }, hechos: c1 })), idDe(hilo({ campos: { bultos: '4' }, hechos: c2 })));
+  // la vara es el HOY que se le pasa, no el reloj: 2041 es valido con hoy=2040 y no lo seria con el reloj real
+  const f = (hechos) => hilo({ campos: { etaArica: '2041-06-01' }, hechos });
+  assert.equal(win._despItemId(f(c1), '2040-01-01'), win._despItemId(f(c2), '2040-01-01'), 'con hoy=2040 el campo vale y las citas no entran');
+  assert.notEqual(win._despItemId(f(c1), HOY), win._despItemId(f(c2), HOY), 'con hoy=2026 el mismo campo es rechazado');
+  const fi = (hechos) => win._despItems(res(f(hechos)), datos(), '2040-01-01')[0].id;
+  assert.equal(fi(c1), fi(c2), '_despItems le pasa SU hoy al id');
+  // el id no depende del despacho: un estado que retrocederia en un despacho avanzado sigue siendo un campo
+  const e = (hechos) => hilo({ campos: { estado: 'EN_TRÁNSITO' }, hechos });
+  assert.equal(idDe(e(c1)), idDe(e(c2)), 'el estado valido cuenta como campo, sin mirar el despacho');
+  // escenario: descartada la propuesta con fecha futura (solo se escribe la cita); una cita nueva vuelve
+  const d0 = datos();
+  const d = datos({ despDecididos: [dec(win._despItems(res(hilo({ campos: { etaArica: '2031-01-01' }, hechos: c1 })), d0, HOY)[0].id, 'no')] });
+  const nueva = win._despItems(res(hilo({ campos: { etaArica: '2031-01-01' }, hechos: c2 })), d, HOY);
+  assert.equal(win._tpFiltrar(nueva, d.despDecididos).length, 1, 'la cita nueva vuelve a preguntar');
 });
 
 const respFallo = (viejo) => (u) => urlRefresh(u)

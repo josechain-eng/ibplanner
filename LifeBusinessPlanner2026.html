@@ -3114,10 +3114,12 @@ window._despAplicar = function(data, acciones, hoy){
 // El id de una propuesta es de CONTENIDO: lo que escribe (ref, campos, importId, operacion; las
 // citas solo si no hay campos). Lo descartado se queda quieto; si el correo trae un dato distinto
 // para el mismo embarque, o apunta a otro despacho, el id cambia y vuelve a preguntar.
-window._despItemId = function(h){
+window._despItemId = function(h, hoy){
   var o = (h && typeof h === 'object') ? h : {};
   var ref = typeof o.ref === 'string' ? o.ref : '';
-  var cs = (o.campos && typeof o.campos === 'object' && !Array.isArray(o.campos)) ? o.campos : {};
+  // los campos que el gate ACEPTA (la misma regla que _despAplicar, sin el despacho: el id no puede
+  // moverse cuando cambia el estado del despacho). Si no queda ninguno, la propuesta es de citas.
+  var cs = window._despRevisar(o.campos, null, hoy).validos;
   var ck = Object.keys(cs).sort().map(function(k){ return JSON.stringify([k, cs[k]]); });
   // el despacho sobre el que se escribe es parte del contenido: otro importId (o ninguno) es otra propuesta
   var vin = (o.vinculo && typeof o.vinculo === 'object') ? o.vinculo : null;
@@ -3162,7 +3164,7 @@ window._despItems = function(res, data, hoy){
     if (!h || typeof h !== 'object' || typeof h.ref !== 'string' || !h.ref) return;
     var v = window._despValidar(h, hoy);
     var vin = (h.vinculo && typeof h.vinculo === 'object') ? h.vinculo : null;
-    var it = {id:window._despItemId(h), ref:h.ref, asunto:(typeof h.asunto === 'string') ? h.asunto : '', importId:(vin && typeof vin.importId === 'string') ? vin.importId : null,
+    var it = {id:window._despItemId(h, hoy), ref:h.ref, asunto:(typeof h.asunto === 'string') ? h.asunto : '', importId:(vin && typeof vin.importId === 'string') ? vin.importId : null,
       porque:(vin && typeof vin.porque === 'string') ? vin.porque : '',
       operacion:(typeof h.operacion === 'string') ? h.operacion : '',
       campos:v.campos, hechos:(Array.isArray(h.hechos) ? h.hechos : []).filter(function(x){ return x && typeof x === 'object' && !Array.isArray(x); }),
