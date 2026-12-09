@@ -586,3 +586,49 @@ test('una oracion que termina en ? no respalda ningun campo; un ; no corta la or
   // los decimales y las fechas con punto no cortan
   assert.equal(validarCon('Pesa 12.50 kg. Son 12 bultos.', { bultos: '12' }).bultos, '12');
 });
+
+
+// ---------- ronda 5 ----------
+
+test('la convencion de fecha se calcula con todo el texto, la pregunta incluida; el valor se respalda sin preguntas', () => {
+  const t = '\u00bfLlega el 10/18/2026? El BL salio 25/11/2026 y la llegada es 11/07/2026.';
+  // la pregunta revela que quien escribe usa mm/dd; con el 25/11 el hilo es mixto: ninguna lectura entra
+  assert.equal(validarCon(t, { etaArica: '2026-07-11' }).etaArica, undefined);
+  assert.equal(validarCon(t, { etaArica: '2026-11-07' }).etaArica, undefined);
+  // la pregunta sola decide la convencion, y el valor sale de la afirmacion
+  const u = '\u00bfLlega el 10/18/2026? La llegada es 11/07/2026.';
+  assert.equal(validarCon(u, { etaArica: '2026-11-07' }).etaArica, '2026-11-07');
+  assert.equal(validarCon(u, { etaArica: '2026-07-11' }).etaArica, undefined);
+  // pero el valor que solo esta dentro de la pregunta no se respalda
+  assert.equal(validarCon('\u00bfLlega el 10/18/2026? Gracias.', { etaArica: '2026-10-18' }).etaArica, undefined);
+});
+
+test('el ? cuenta aunque este rodeado de cierres o pegado al texto siguiente; el ? de una URL no', () => {
+  const eta = (t) => validarCon(t, { etaArica: '2026-12-15' }).etaArica;
+  for (const t of ['(\u00bfLlega el 15/12/2026?)', '"\u00bfLlega el 15/12/2026?"', '\u00bfLlega el 15/12/2026?Gracias', '\u00bfLlega el 15/12/2026?) Gracias.',
+                   '\u00ab\u00bfLlega el 15/12/2026?\u00bb', '\u201c\u00bfLlega el 15/12/2026?\u201d'])
+    assert.equal(eta(t), undefined, t);
+  assert.equal(eta('Ver http://x.test/t?id=15/12/2026 llega.'), '2026-12-15', 'el ? de una URL no vuelve pregunta la oracion');
+  assert.equal(eta('Ver http://x.test/t?Id=1&b=2 y llega el 15/12/2026.'), '2026-12-15');
+  assert.equal(eta('Llega el 15/12/2026 segun http://x.test/t?id=7 ok.'), '2026-12-15', 'lo que va antes del ? de la URL no se pierde');
+  assert.equal(eta('\u00bfYa llego?Llega el 15/12/2026.'), '2026-12-15', 'la afirmacion pegada a la pregunta si cuenta');
+});
+
+test('una linea afirmativa sin punto no se pierde por la pregunta de la linea de abajo', () => {
+  assert.equal(validarCon('Llega el 15/12/2026\n\u00bfAlguien confirma?', { etaArica: '2026-12-15' }).etaArica, '2026-12-15');
+});
+
+test('los hechos si pueden citar una pregunta, y el asunto tambien se filtra para los campos', () => {
+  const { validar } = puras();
+  const ctx = { importIds: [], operaciones: [], hoy: '2026-12-09' };
+  const h = [hilo('CMI1', { asunto: '\u00bfLlega el 15/12/2026?', correos: [{ id: 'q1', fecha: '2026-12-01', de: 'a@b.test', texto: '\u00bfYa llego la carga a Arica?' }] })];
+  const r = validar({ hilos: [{ n: 1, campos: { etaArica: '2026-12-15' }, hechos: [{ msgId: 'q1', texto: '\u00bfYa llego la carga a Arica?' }] }] }, h, ctx).hilos;
+  assert.equal(r.length, 1);
+  assert.equal(r[0].hechos.length, 1, 'la pregunta es una cita valida');
+  assert.equal(r[0].hechos[0].texto, '\u00bfYa llego la carga a Arica?');
+  assert.deepEqual(r[0].campos, {}, 'el asunto con ? no respalda la fecha');
+});
+
+test('no queda una lista blanca de decoracion: DU_CAMPOS no existe', () => {
+  assert.doesNotMatch(SRC, /DU_CAMPOS/);
+});

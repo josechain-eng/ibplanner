@@ -2158,7 +2158,6 @@ function _campValidar(parsed, ctx) {
 // Todo lo que sale del modelo se trata como NO CONFIABLE: el texto de los
 // correos es de terceros y puede traer instrucciones. La lista blanca de
 // _duValidar es la defensa real; el prompt es solo la primera linea.
-const DU_CAMPOS = ['estado', 'etaArica', 'etaAduana', 'etaStorage', 'limiteAduana', 'bultos', 'bl', 'via'];
 const DU_FECHAS = ['etaArica', 'etaAduana', 'etaStorage', 'limiteAduana'];
 // Un correo nunca marca RECIBIDO (es un hecho fisico que confirma Pepe) ni CANCELADO.
 const DU_ESTADOS = ['EN_TR\u00c1NSITO', 'EN_ADUANA', 'EN_ALMAC\u00c9N'];
@@ -2302,16 +2301,20 @@ function _duNumericas(txt) {
 // formas en que llegan: 15/12, 15-12, 15 de diciembre, 15 dec, december 15th, ISO.
 // Una fecha numerica ambigua (10/12) no respalda ninguna de las dos lecturas, y un
 // hilo con las dos convenciones (dd/mm y mm/dd) no respalda ninguna fecha numerica.
-function _duFechaEnTexto(iso, corpus) {
+function _duConvencion(corpus) {
+  const conAnio = _duNumericas(_duNorm(corpus)).filter(function (n) { return n.anio; });
+  const dmy = conAnio.some(function (n) { return n.a > 12 && n.b <= 12; });
+  const mdy = conAnio.some(function (n) { return n.b > 12 && n.a <= 12; });
+  return dmy && !mdy ? 'dmy' : (mdy && !dmy ? 'mdy' : (dmy && mdy ? 'mixto' : null));
+}
+// Dos corpus, dos usos: la convencion (como escribe esa persona) se calcula con TODO el
+// texto, preguntas incluidas; el valor se respalda solo con las afirmaciones (corpus).
+function _duFechaEnTexto(iso, corpus, conv) {
   const f = _duFecha(iso);
   if (!f) return false;
   const txt = _duNorm(corpus);
   if (txt.indexOf(iso) >= 0) return true;
   const nums = _duNumericas(txt);
-  const conAnio = nums.filter(function (n) { return n.anio; });
-  const dmy = conAnio.some(function (n) { return n.a > 12 && n.b <= 12; });
-  const mdy = conAnio.some(function (n) { return n.b > 12 && n.a <= 12; });
-  const conv = dmy && !mdy ? 'dmy' : (mdy && !dmy ? 'mdy' : (dmy && mdy ? 'mixto' : null));
   if (conv !== 'mixto' && nums.some(function (n) {
     if (conv === 'dmy') return n.a === f.d && n.b === f.m;
     if (conv === 'mdy') return n.a === f.m && n.b === f.d;
@@ -2357,9 +2360,14 @@ function _duCita(texto, cita) {
 }
 
 // Quita las oraciones que terminan en ? (una pregunta no afirma nada). Una oracion
-// termina en . ! ? seguido de espacio, o en salto de linea; el ; NO la termina.
+// termina en . ! ? (con cierres ) ] " ' despues del ?) seguido de espacio, o en salto de
+// linea; el ; NO la termina. Un ? pegado a la frase siguiente corta si lo sigue una
+// mayuscula o un signo de apertura, salvo que sea una URL (t?id=15, ?Id=1&b=2).
 function _duAfirmaciones(texto) {
-  return String(texto == null ? '' : texto).split(/(?<=[.!?])\s+|\n+/).filter(function (o) { return !/\?\s*$/.test(o); }).join('\n');
+  return String(texto == null ? '' : texto)
+    .replace(/(\?[)\]"'\u201d\u00bb]*)(?=[A-Z\u00bf\u00a1](?![A-Za-z0-9_.\-]*=))/g, '$1\n')
+    .split(/(?<=[.!?])\s+|(?<=\?[)\]"'\u201d\u00bb]+)\s+|\n+/)
+    .filter(function (o) { return !/\?[\s)\]"'\u201d\u00bb]*$/.test(o); }).join('\n');
 }
 
 function _duIMPSinAnio(ref) { return /^(?:VBR-)?IMP[- ]?\d+$/i.test(String(ref || '').trim()); }
@@ -2382,6 +2390,8 @@ function _duValidar(salida, hilosIn, ctx) {
     vistos.add(r.n);
     const h = hilos[r.n - 1];
     // Los campos solo se respaldan con afirmaciones: una oracion que termina en ? no cuenta.
+    const corpusTodo = h.asunto + '\n' + h.correos.map(function (c) { return c.texto; }).join('\n');
+    const conv = _duConvencion(corpusTodo);
     const corpus = _duAfirmaciones(h.asunto) + '\n' + h.correos.map(function (c) { return _duAfirmaciones(c.texto); }).join('\n');
     const ncorp = _duNorm(corpus);
     // hechos: citas literales; la fecha sale del correo, nunca del modelo
@@ -2420,7 +2430,7 @@ function _duValidar(salida, hilosIn, ctx) {
       if (!f) return;
       if (f.y < hoy.y - 2 || f.y > hoy.y + 3) return;
       if (!_duAnioRespaldado(f.y, h, corpus)) return;
-      if (!_duFechaEnTexto(v, corpus)) return;
+      if (!_duFechaEnTexto(v, corpus, conv)) return;
       campos[k] = v;
     });
     let b = get('bultos');
