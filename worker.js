@@ -2411,6 +2411,36 @@ function _duFechaEnTexto(iso, corpus, conv) {
   ];
   return res.some(function (re) { return re.test(txt); });
 }
+// Piso textual POR CAMPO de fecha (9-dic-2026). _duFechaEnTexto solo comprueba que la fecha
+// este escrita en alguna parte del texto, y asi un ZARPE entraba como fecha de LLEGADA:
+// "Zarpe estimado 20/10/2026... ETA Arica por confirmar" daba etaArica = 20/10. La llegada se
+// adelantaba 30-45 dias, la regla maritima decia "PEDIRLA" temprano y los 90 dias de la
+// autorizacion previa se vencian antes de que llegara el barco. Mismo patron que ya usan
+// `estado` (piso) y `via` (pisoVia), pero mirando la MISMA ORACION que la fecha:
+//  - etaArica/etaAduana/etaStorage: la oracion tiene que hablar de llegada y NO de salida.
+//  - limiteAduana: la oracion no puede hablar de dias libres ni de demurrage (es sobreestadia
+//    del contenedor, no el plazo legal de la aduana). No se le exige palabra de llegada.
+// `discharge` y `descarga` son la palabra de llegada de las navieras ("Discharge date (DIFU)"):
+// es la descarga en destino, no hay descarga en el puerto de salida. Lo fija la prueba
+// 'fechas mm/dd de naviera', que corre con el texto real de un correo de naviera.
+const DU_LLEGA = /lleg|arrib|\beta\b|arrival|discharg|descarga/;
+const DU_SALE = /zarpe|salida|embarqu|\betd\b|sail|depart/;
+const DU_LIBRES = /free day|demurrage|sobreestad|dias libres/;
+// Una oracion termina en . ! ? ; seguido de espacio, o en salto de linea. El corte NO parte
+// una fecha escrita con puntos (20.10.2026) porque exige el espacio despues del signo.
+function _duOraciones(corpus) {
+  return String(corpus == null ? '' : corpus).split(/(?<=[.!?;])\s+|\n+/);
+}
+function _duPisoFecha(campo, iso, corpus, conv) {
+  const oraciones = _duOraciones(corpus);
+  for (let i = 0; i < oraciones.length; i++) {
+    if (!_duFechaEnTexto(iso, oraciones[i], conv)) continue;
+    const t = _duNorm(oraciones[i]);
+    if (campo === 'limiteAduana') { if (!DU_LIBRES.test(t)) return true; continue; }
+    if (DU_LLEGA.test(t) && !DU_SALE.test(t)) return true;
+  }
+  return false;
+}
 // El anio: el del correo, el siguiente, o uno escrito en el texto.
 function _duAnioRespaldado(y, hilo, corpus) {
   const ok = new Set();
@@ -2512,7 +2542,7 @@ function _duValidar(salida, hilosIn, ctx) {
       if (!f) return;
       if (f.y < hoy.y - 2 || f.y > hoy.y + 3) return;
       if (!_duAnioRespaldado(f.y, h, corpus)) return;
-      if (!_duFechaEnTexto(v, corpus, conv)) return;
+      if (!_duPisoFecha(k, v, corpus, conv)) return;
       campos[k] = v;
     });
     let b = get('bultos');

@@ -102,12 +102,63 @@ test('una cotizacion no propone despacho nuevo', async () => {
   assert.match(puras().SP, /NUNCA crees ni propongas un despacho nuevo/);
 });
 
-test('"zarpe estimado 20/10" no entra como ETA de llegada', async () => {
+// Reescrita el 9-dic-2026 (A3): la version anterior prometia el titulo pero solo miraba el
+// prompt con un regex y una fecha que el correo NO traia (cualquier validacion la rechazaba).
+// Ahora corre el validador REAL contra el texto del escenario: un ZARPE escrito en el correo
+// no puede entrar como fecha de LLEGADA, y el ultimo dia libre no es el limite de aduana.
+// Efecto medido de no tener piso: una etaArica que es el zarpe adelanta 30-45 dias, la regla
+// maritima dice "PEDIRLA" temprano y los 90 dias de la autorizacion se vencen antes de que
+// llegue el barco.
+const unHilo = (texto, ref) => [{ ref: ref || 'CMI1', asunto: 'Asunto libre', con_codigo: true,
+  correos: [{ id: 'z1', fecha: '2026-10-01', de: 'agente@carga.test', texto }] }];
+// Devuelve los campos que el validador real DEJA pasar para ese texto y esa propuesta.
+const campos = (texto, props) => {
+  const hs = unHilo(texto);
+  const r = puras().validar({ hilos: [Object.assign({ n: 1, hechos: [], vinculo: null, operacion: '' }, { campos: props })] },
+    hs, { importIds: [], operaciones: [], hoy: HOY });
+  return r.hilos.length ? r.hilos[0].campos : {};
+};
+
+test('un ZARPE escrito en el correo no entra como fecha de llegada (etaArica/etaAduana/etaStorage)', () => {
   // regla en el prompt...
   assert.match(puras().SP, /zarpe|ETD/i);
   assert.match(puras().SP, /NO es etaArica/);
-  // ...y una fecha que el correo no trae no se escribe aunque el modelo la invente
-  const env = entorno({ hilos: [hilo('CMI1', { correos: [{ id: 'z1', fecha: '2026-10-01', de: 'a@b.test', texto: 'Zarpe estimado 20/10 desde Shanghai.' }] })],
+  // ...y el validador la frena aunque el modelo la proponga y la fecha ESTE escrita en el correo
+  const zarpe = 'Zarpe estimado 20/10/2026 desde Shanghai. ETA Arica por confirmar.';
+  for (const k of ['etaArica', 'etaAduana', 'etaStorage']) {
+    const c = campos(zarpe, { [k]: '2026-10-20' });
+    assert.ok(!(k in c), k + ' acepto el zarpe como llegada: ' + JSON.stringify(c));
+  }
+  // la fecha SI esta escrita en el texto: lo que falta es la palabra de llegada, no la fecha
+  const puras_ = puras();
+  assert.ok(Object.keys(campos('Llega a Arica el 20/10/2026 desde Shanghai.', { etaArica: '2026-10-20' })).length === 1,
+    'el control positivo tiene que pasar: si no, el caso no discrimina');
+  assert.deepEqual(campos('El barco llega a Arica el 15/12/2026.', { etaArica: '2026-12-15' }), { etaArica: '2026-12-15' });
+  assert.deepEqual(campos('Arribo a aduana el 15/12/2026.', { etaAduana: '2026-12-15' }), { etaAduana: '2026-12-15' });
+  assert.deepEqual(campos('ETA almacen 15/12/2026.', { etaStorage: '2026-12-15' }), { etaStorage: '2026-12-15' });
+  // una oracion que habla de llegada Y de salida no respalda nada: no se adivina cual es
+  assert.deepEqual(campos('Zarpe y llegada estimados 20/10/2026.', { etaArica: '2026-10-20' }), {});
+  // pero si la MISMA fecha aparece tambien en una oracion de llegada, entra
+  assert.deepEqual(campos('Zarpe estimado 20/10/2026. Llega a Arica el 20/10/2026.', { etaArica: '2026-10-20' }),
+    { etaArica: '2026-10-20' });
+  assert.ok(puras_.FECHAS.includes('etaArica'));
+});
+
+test('el ultimo dia libre (demurrage) no es el limite de aduana', () => {
+  // «Last free day: 20/12/2026. Demurrage despues» hablaba de sobreestadia del contenedor,
+  // no del plazo legal de la aduana, y entraba igual como limiteAduana.
+  assert.deepEqual(campos('Last free day: 20/12/2026. Demurrage despues.', { limiteAduana: '2026-12-20' }), {});
+  assert.deepEqual(campos('Dias libres hasta el 20/12/2026.', { limiteAduana: '2026-12-20' }), {});
+  assert.deepEqual(campos('Sobreestadia a partir del 20/12/2026.', { limiteAduana: '2026-12-20' }), {});
+  // el limite de verdad sigue entrando
+  assert.deepEqual(campos('Fecha limite en aduana: 20/12/2026.', { limiteAduana: '2026-12-20' }), { limiteAduana: '2026-12-20' });
+  // y a limiteAduana no se le exige palabra de llegada (no es una ETA)
+  assert.deepEqual(campos('Vence el 20/12/2026.', { limiteAduana: '2026-12-20' }), { limiteAduana: '2026-12-20' });
+});
+
+test('el piso por campo no deja pasar nada que _duFechaEnTexto ya rechazaba', async () => {
+  // una fecha que el correo no trae sigue sin escribirse, aunque el modelo la invente
+  const env = entorno({ hilos: unHilo('Zarpe estimado 20/10 desde Shanghai.'),
     responder: () => ({ hilos: [{ n: 1, campos: { etaArica: ANIO + '-12-25' }, hechos: [], vinculo: null, operacion: '' }] }) });
   const b = await llamar(env);
   assert.equal(b.hilos.length, 0, 'sin hechos ni campos validos no queda hilo');
@@ -438,14 +489,21 @@ const validarCon = (texto, campos, extra) => {
 };
 
 test('fechas mm/dd de naviera: la lectura correcta entra y la equivocada no', () => {
-  const t = 'Discharge date (DIFU) 10/18/2026. Last free day 11/07/2026. Bultos 12.';
+  // El tema de esta prueba es la CONVENCION (dd/mm vs mm/dd), no de que habla la oracion.
+  // El 9-dic-2026 (A3) «last free day» dejo de valer como limiteAduana a proposito --es
+  // sobreestadia del contenedor, no el plazo de la aduana--, asi que el vehiculo de la
+  // segunda fecha pasa a ser una oracion que SI habla del limite de aduana.
+  const t = 'Discharge date (DIFU) 10/18/2026. Fecha limite en aduana 11/07/2026. Bultos 12.';
   assert.equal(validarCon(t, { etaAduana: '2026-10-18' }).etaAduana, '2026-10-18');
   assert.equal(validarCon(t, { limiteAduana: '2026-11-07' }).limiteAduana, '2026-11-07', 'mm/dd: 7 de noviembre');
   assert.equal(validarCon(t, { limiteAduana: '2026-07-11' }).limiteAduana, undefined, '11 de julio es la lectura equivocada');
-  // y al reves, un correo dd/mm
-  const u = 'Llegada el 25/11/2026 y salida 03/10/2026.';
-  assert.equal(validarCon(u, { etaArica: '2026-10-03' }).etaArica, '2026-10-03');
-  assert.equal(validarCon(u, { etaArica: '2026-03-10' }).etaArica, undefined);
+  // y al reves, un correo dd/mm. Desde A3 la fecha de SALIDA ya no puede entrar como ETA (era
+  // justo el bug), asi que la fecha ambigua que prueba la convencion va en su propia oracion
+  // de llegada; el 25/08 (25 > 12) es el que fija dd/mm.
+  const u = 'Zarpe 25/08/2026. Llega a aduana el 03/10/2026.';
+  assert.equal(validarCon(u, { etaAduana: '2026-10-03' }).etaAduana, '2026-10-03');
+  assert.equal(validarCon(u, { etaAduana: '2026-03-10' }).etaAduana, undefined);
+  assert.equal(validarCon(u, { etaArica: '2026-08-25' }).etaArica, undefined, 'el zarpe no entra como ETA');
 });
 
 test('fecha numerica ambigua (ambos <= 12): se omite; con el mes escrito en letras entra', () => {
@@ -544,8 +602,9 @@ test('hilo mezclado (dd/mm en un correo, mm/dd en otro): ninguna fecha numerica 
     { id: 'b', fecha: '2026-11-21', de: 'x@y.test', texto: 'Discharge 10/18/2026. Last 11/07/2026.' }] })];
   const v = (campos) => (validar({ hilos: [{ n: 1, campos }] }, h, { importIds: [], operaciones: [], hoy: '2026-11-22' }).hilos[0] || { campos: {} }).campos;
   for (const f of ['2026-12-25', '2026-10-18', '2026-11-07', '2026-07-11', '2026-12-15']) assert.equal(v({ etaArica: f }).etaArica, undefined, f);
-  // con el mes en letras si
-  h[0].correos[0].texto += ' (25 de diciembre)';
+  // con el mes en letras si. Desde A3 la oracion de una ETA tiene que hablar de llegada
+  // (el tema de esta prueba es la convencion numerica, no la palabra).
+  h[0].correos[0].texto += ' Llega el 25 de diciembre.';
   assert.equal(v({ etaArica: '2026-12-25' }).etaArica, '2026-12-25');
 });
 
