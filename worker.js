@@ -2289,32 +2289,39 @@ function _duFecha(s) {
   if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return null;
   return { y: y, m: mo, d: d, dias: Math.round(Date.UTC(y, mo - 1, d) / 86400000) };
 }
-// Fechas numericas a/b(/aa) del texto. La convencion (dia/mes o mes/dia) solo se
-// sabe si alguna fecha del texto tiene un numero > 12; si no, es ambigua.
+// Fechas numericas del texto. Solo las que traen anio (10/18/2026, 26-09-26) votan
+// por la convencion (dia/mes o mes/dia): "5-20 dias", "Caja 3/20" o "factura 11/26"
+// no son fechas y no pueden voltear la lectura de todo el hilo. Los pares sin anio
+// se guardan aparte y solo respaldan una fecha cuando no hay duda.
 function _duNumericas(txt) {
   const re = /(?<!\d[\/.\-])(?<!\d)(\d{1,2})([\/.\-])(\d{1,2})(?:\2(\d{2,4}))?(?!\d)/g;
   const out = [];
   let m;
   while ((m = re.exec(txt)) !== null) {
     if (m[2] === '.' && !m[4]) continue;
-    out.push({ a: +m[1], b: +m[3] });
+    out.push({ a: +m[1], b: +m[3], anio: !!m[4], sep: m[2] });
   }
   return out;
 }
 // El dia y el mes tienen que estar escritos en el texto, en cualquiera de las
 // formas en que llegan: 15/12, 15-12, 15 de diciembre, 15 dec, december 15th, ISO.
-// Una fecha numerica ambigua (10/12) no respalda ninguna de las dos lecturas.
+// Una fecha numerica ambigua (10/12) no respalda ninguna de las dos lecturas, y un
+// hilo con las dos convenciones (dd/mm y mm/dd) no respalda ninguna fecha numerica.
 function _duFechaEnTexto(iso, corpus) {
   const f = _duFecha(iso);
   if (!f) return false;
   const txt = _duNorm(corpus);
   if (txt.indexOf(iso) >= 0) return true;
   const nums = _duNumericas(txt);
-  const dmy = nums.some(function (n) { return n.a > 12 && n.b <= 12; });
-  const mdy = nums.some(function (n) { return n.b > 12 && n.a <= 12; });
-  const conv = dmy && !mdy ? 'dmy' : (mdy && !dmy ? 'mdy' : null);
-  if (nums.some(function (n) {
-    return (n.a === f.d && n.b === f.m && conv === 'dmy') || (n.a === f.m && n.b === f.d && conv === 'mdy');
+  const conAnio = nums.filter(function (n) { return n.anio; });
+  const dmy = conAnio.some(function (n) { return n.a > 12 && n.b <= 12; });
+  const mdy = conAnio.some(function (n) { return n.b > 12 && n.a <= 12; });
+  const conv = dmy && !mdy ? 'dmy' : (mdy && !dmy ? 'mdy' : (dmy && mdy ? 'mixto' : null));
+  if (conv !== 'mixto' && nums.some(function (n) {
+    if (conv === 'dmy') return n.a === f.d && n.b === f.m;
+    if (conv === 'mdy') return n.a === f.m && n.b === f.d;
+    // sin convencion clara: solo un par sin anio, con "/", que no admite duda (un numero > 12)
+    return !n.anio && n.sep === '/' && ((n.a > 12 && n.b <= 12 && n.a === f.d && n.b === f.m) || (n.b > 12 && n.a <= 12 && n.a === f.m && n.b === f.d));
   })) return true;
   const nombres = DU_MESES[f.m - 1].join('|');
   const D = '0?' + f.d;
@@ -2352,6 +2359,19 @@ function _duCita(texto, cita) {
   if (idx < 0) return null;
   const fin = mapa[idx + needle.length - 1];
   return texto.slice(mapa[idx], fin + 1).replace(/\s+/g, ' ').trim();
+}
+
+// APROBADA es la de consecuencia legal (corre los 90 dias): aprob/otorg tiene que estar
+// en la MISMA oracion que autoriz, y esa oracion no puede traer una negacion. Vale la
+// ultima oracion del hilo que habla de la aprobacion: si lo ultimo es negativo, no hay campo.
+function _duAprobadaSinNegar(h) {
+  let ultima = null;
+  h.correos.forEach(function (c) {
+    String(c.texto).split(/[.!?;\n]+/).map(_duNorm).forEach(function (o) {
+      if (/autoriz/.test(o) && /aprob|otorg|approv|concedi/.test(o)) ultima = o;
+    });
+  });
+  return !!ultima && !/\b(no|sin|pendiente|not|pending)\b|en tramite|todavia|aun no/.test(ultima);
 }
 
 function _duIMPSinAnio(ref) { return /^(?:VBR-)?IMP[- ]?\d+$/i.test(String(ref || '').trim()); }
@@ -2418,7 +2438,7 @@ function _duValidar(salida, hilosIn, ctx) {
     let b = get('bultos');
     if (typeof b === 'number') b = String(b);
     if (typeof b === 'string' && /^[1-9]\d{0,4}$/.test(b.trim()) &&
-        new RegExp('(?<![\\d/.:\\-])' + b.trim() + '(?![\\d]|[/.:\\-]\\d)').test(ncorp)) campos.bultos = b.trim();
+        new RegExp('(?<![\\d/.:\\-a-z])' + b.trim() + '(?![\\da-z]|[/.:\\-]\\d)').test(ncorp)) campos.bultos = b.trim();
     const bl = get('bl');
     if (typeof bl === 'string' && /^[A-Za-z0-9]{6,25}$/.test(bl.trim()) && !/^[A-Za-z]{4}\d{7}$/.test(bl.trim()) && ncorp.indexOf(bl.trim().toLowerCase()) >= 0) campos.bl = bl.trim().toUpperCase();
     const via = get('via');
@@ -2430,7 +2450,7 @@ function _duValidar(salida, hilosIn, ctx) {
     }
     const aut = get('autorizacion');
     // piso textual: la palabra autoriz* tiene que estar; APROBADA ademas pide aprobada/otorgada
-    if ((aut === 'SOLICITADA' && /autoriz/.test(ncorp)) || (aut === 'APROBADA' && /autoriz/.test(ncorp) && /aprob|otorg|approv|concedi/.test(ncorp))) campos.autorizacion = aut;
+    if ((aut === 'SOLICITADA' && /autoriz/.test(ncorp)) || (aut === 'APROBADA' && _duAprobadaSinNegar(h))) campos.autorizacion = aut;
     // la fecha de aprobacion solo viaja con APROBADA: sin eso no se pueden controlar los 90 dias
     if (campos.autorizacion !== 'APROBADA') delete campos.autorizacionFecha;
     // vinculo: con codigo real, IMP con anio, un solo candidato, importId existente, con evidencia

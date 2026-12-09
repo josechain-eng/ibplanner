@@ -524,3 +524,66 @@ test('los topes muerden: 6 correos por hilo, 5000 caracteres por correo, 60 hilo
   assert.equal(b.recortados, 5);
   assert.equal(llamadasModelo, 6);
 });
+
+
+// ---------- ronda 2 ----------
+
+test('pares sin anio (5-20 dias, Caja 3/20, factura 11/26) no votan por la convencion', () => {
+  // sin ellos esto resolveria mm/dd y aceptaria 2026-10-12 en vez de omitir
+  assert.equal(validarCon('Entrega en 5-20 dias. Llega 10/12/2026', { etaArica: '2026-10-12' }).etaArica, undefined);
+  assert.equal(validarCon('Entrega en 5-20 dias. Llega 10/12/2026', { etaArica: '2026-12-10' }).etaArica, undefined);
+  assert.equal(validarCon('Caja 3/20. Llega 10/12/2026', { etaArica: '2026-10-12' }).etaArica, undefined);
+  assert.equal(validarCon('Factura 11/26. Llega 10/12/2026', { etaArica: '2026-12-10' }).etaArica, undefined);
+  // y no cambian una convencion que si esta clara con anio
+  assert.equal(validarCon('Caja 3/20, 15-20 dias. Llega 25/12/2026', { etaArica: '2026-12-25' }).etaArica, '2026-12-25');
+  assert.equal(validarCon('Caja 3/20. Llega 25/12/2026', { etaArica: '2026-03-20' }).etaArica, undefined, 'el 3/20 no se lee como fecha mm/dd en un hilo dd/mm');
+  assert.equal(validarCon('Factura 11/26. Discharge 10/18/2026', { etaAduana: '2026-10-18' }).etaAduana, '2026-10-18');
+  // una fecha sin anio que no admite duda sigue respaldandose sola
+  assert.equal(validarCon('Llega el 15/12', { etaArica: '2026-12-15' }).etaArica, '2026-12-15');
+  assert.equal(validarCon('Entrega en 20-5 dias', { etaArica: '2026-05-20' }).etaArica, undefined, 'un guion sin anio no es fecha');
+});
+
+test('hilo mezclado (dd/mm en un correo, mm/dd en otro): ninguna fecha numerica entra', () => {
+  const { validar } = puras();
+  const h = [hilo('CMI187', { correos: [
+    { id: 'a', fecha: '2026-11-20', de: 'x@y.test', texto: 'Zarpe 25/12/2026. Escala 15/12.' },
+    { id: 'b', fecha: '2026-11-21', de: 'x@y.test', texto: 'Discharge 10/18/2026. Last 11/07/2026.' }] })];
+  const v = (campos) => (validar({ hilos: [{ n: 1, campos }] }, h, { importIds: [], operaciones: [], hoy: '2026-11-22' }).hilos[0] || { campos: {} }).campos;
+  for (const f of ['2026-12-25', '2026-10-18', '2026-11-07', '2026-07-11', '2026-12-15']) assert.equal(v({ etaArica: f }).etaArica, undefined, f);
+  // con el mes en letras si
+  h[0].correos[0].texto += ' (25 de diciembre)';
+  assert.equal(v({ etaArica: '2026-12-25' }).etaArica, '2026-12-25');
+});
+
+test('autorizacion APROBADA: aprob/otorg en la misma oracion que autoriz, sin negacion', () => {
+  const ap = (t) => validarCon(t, { autorizacion: 'APROBADA' }).autorizacion;
+  assert.equal(ap('La autorizacion previa fue aprobada.'), 'APROBADA');
+  assert.equal(ap('Hola. Ya nos otorgaron la autorizacion previa de importacion!'), 'APROBADA');
+  for (const t of ['La autorizacion aun no fue aprobada.', 'La autorizacion todavia no esta aprobada.', 'Sin autorizacion aprobada no sale.',
+                   'La autorizacion esta pendiente de aprobacion y aprobada solo el viernes?', 'Autorizacion en tramite, aprobada luego.',
+                   'No hay autorizacion aprobada.']) assert.equal(ap(t), undefined, t);
+  // palabras en oraciones distintas no suman
+  assert.equal(ap('Pedimos la autorizacion previa. El lote fue aprobado por calidad.'), undefined);
+  // si lo ultimo que dice el hilo sobre la autorizacion es negativo, no vale lo anterior
+  const { validar } = puras();
+  const h = [hilo('CMI187', { correos: [
+    { id: 'a', fecha: '2026-11-01', de: 'x@y.test', texto: 'La autorizacion fue aprobada.' },
+    { id: 'b', fecha: '2026-11-05', de: 'x@y.test', texto: 'Aclaro: la autorizacion no fue aprobada, sigue pendiente.' }] })];
+  const r = validar({ hilos: [{ n: 1, campos: { autorizacion: 'APROBADA', bultos: '1' } }] }, h, { importIds: [], operaciones: [], hoy: '2026-11-22' }).hilos;
+  assert.equal(r.length === 0 || r[0].campos.autorizacion === undefined, true);
+  // el hecho igual se puede guardar con la frase entera
+  const r2 = validar({ hilos: [{ n: 1, campos: { autorizacion: 'APROBADA' }, hechos: [{ msgId: 'b', texto: 'la autorizacion no fue aprobada, sigue pendiente' }] }] }, h, { importIds: [], operaciones: [], hoy: '2026-11-22' }).hilos;
+  assert.equal(r2[0].campos.autorizacion, undefined);
+  assert.equal(r2[0].hechos.length, 1);
+});
+
+test('bultos: el numero no puede ser parte de otra palabra o codigo', () => {
+  const bu = (t, n) => validarCon(t, { bultos: n }).bultos;
+  assert.equal(bu('BL HLCU160X listo', '160'), undefined);
+  assert.equal(bu('Referencia ABC48', '48'), undefined);
+  assert.equal(bu('Pieza 48X2', '48'), undefined);
+  assert.equal(bu('Total 48 bultos', '48'), '48');
+  assert.equal(bu('Total: 48.', '48'), '48');
+  assert.equal(bu('Son 12/15', '12'), undefined);
+  assert.equal(bu('Son 12.50', '12'), undefined);
+});
