@@ -27,6 +27,7 @@ assert.ok(i > 0, 'no encuentro window._lbpAlertas');
 const win = new Function(
   'var window = {};\n' +
   ['_impNum', '_impDiasLimite', '_impLimiteTexto', '_impAutoriz', '_impHoy'].map(declarada).join('\n') + '\n' +
+  cuerpo(html.indexOf('window._despBs = function')) + ';\n' +
   cuerpo(i) + ';\nreturn window;')();
 
 // ── Ayudantes: hora local siempre (nunca toISOString) ──
@@ -104,4 +105,16 @@ test('aduana va adelante de las tareas, y la mas urgente primero', () => {
   assert.match(a[0].id, /^aduana_i2$/);
   assert.match(a[1].id, /^aduana_/);
   assert.equal(a[2].route, 'tasks');
+});
+
+test('la linea de aduana muestra los tributos con el formateador unico: centavos, sin depender del idioma', () => {
+  const orig = Number.prototype.toLocaleString;
+  Number.prototype.toLocaleString = function () { throw new Error('no debe usar toLocaleString'); };
+  try {
+    const msg = (t) => win._lbpAlertas({ imports: [{ id: 'i1', clientId: 'x', limiteAduana: localFecha(ahora + DIA), tributos: t }] }, ahora)
+      .filter(a => /^aduana_/.test(a.id))[0].msg;
+    assert.ok(msg('1234,56').endsWith(' · Bs 1.234,56'), msg('1234,56'));
+    assert.ok(msg('14.341').endsWith(' · Bs 14.341'), msg('14.341'));
+    assert.ok(msg('0,44').endsWith(' · Bs 0,44'), msg('0,44'));
+  } finally { Number.prototype.toLocaleString = orig; }
 });

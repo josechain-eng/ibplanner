@@ -737,19 +737,10 @@ test('con ahoraMs dado, ninguna funcion de la ficha mira el reloj', () => {
 });
 
 test('los filtros llegan a _despPantalla cada uno en su lugar: marca con marca, estado con estado', () => {
-  let recibido = null;
-  const espia = Object.assign(Object.create(win), { _despPantalla: (d, f, a, filtro) => { recibido = filtro; return win._despPantalla(d, f, a, filtro); } });
-  const stub = { createElement: (type, p, ...kids) => ({ type, props: p || {}, kids: kids.flat(Infinity) }) };
-  const estados = ['despachos', false, null, 'boss', 'RECIBIDO'];   // iTab, iModal, iEdit, iFilter, iStatusF
-  const cola = estados.slice();
-  const useState = (ini) => [cola.length ? cola.shift() : ini, () => {}];
-  const cualquiera = new Proxy(function () {}, { get: () => cualquiera, apply: () => cualquiera });
-  const globales = { React: stub, useState, useEffect: () => {}, window: espia, localStorage: { getItem: () => '' }, fetch: () => Promise.reject(new Error('x')),
-    _impNum, _impAutoriz, _impHoy, _impDiasLimite, _slicedToArray: (a) => a, DespachoFicha: 1, CampoTributos: 1, AccionesDespacho: 1, DespachosSinVincular: 1 };
-  const ambito = new Proxy(globales, { has: (t, k) => typeof k === 'string' && k !== 'arguments', get: (t, k) => (typeof k === 'symbol' ? undefined : (k in t ? t[k] : cualquiera)) });
-  const Comp = new Function('__a', 'with (__a) { ' + IMPORTS_SRC_COMPLETO + '; return ImportsScreen; }')(ambito);
-  try { Comp({ data: { imports: [], clients: [], despachoHechos: [] }, setData: () => {} }); } catch (e) { if (!recibido) throw e; }
-  assert.deepEqual(recibido, { marca: 'boss', estado: 'RECIBIDO' });
+  const { w, reg } = espiar('_despPantalla');
+  renderImports({ data: datosPant(), filtro: 'boss', estado: 'RECIBIDO', fondosEstado: fondos(), win: w });   // sin try/catch: si la pantalla tira, la prueba cae
+  assert.equal(reg.length, 1);
+  assert.deepEqual(reg[0][3], { marca: 'boss', estado: 'RECIBIDO' });
 });
 
 test('dos exportaciones del mismo dia son iguales byte a byte aunque cambie el orden de la lista', () => {
@@ -764,6 +755,45 @@ test('dos exportaciones del mismo dia son iguales byte a byte aunque cambie el o
   assert.deepEqual(filas.map(r => r[COL]), ['12500', '', ''], 'el monto va en la primera fila, que es siempre la misma');
   const L = win._despPantalla({ imports: b, clients }, fondos(), AHORA, {}).lista.map(r => r.imp.id);
   assert.deepEqual(L, ['imp_a', 'imp_b', 'imp_c'], 'desempate por id');
+});
+
+test('el orden de la lista no depende del idioma del equipo ni del orden de entrada, ni con ids repetidos', () => {
+  const mk = (id, extra) => imp(Object.assign({ id, dateDispatch: '2026-11-20' }, extra || {}));
+  const ids = (l) => win._despPantalla({ imports: l, clients }, fondos(), AHORA, {}).lista.map(r => r.imp.id);
+  assert.deepEqual(ids([mk('imp_a'), mk('imp_B')]), ['imp_B', 'imp_a'], 'unidades de codigo: B antes que a, igual en toda maquina');
+  assert.deepEqual(ids([mk('imp_B'), mk('imp_a')]), ['imp_B', 'imp_a']);
+  assert.deepEqual(ids([mk('imp_a'), mk('imp_10'), mk('imp_9')]), ['imp_10', 'imp_9', 'imp_a'], 'no es orden natural: 10 antes que 9');
+  // el id decide aunque el resto del contenido ordenaria al reves (no se cuela el orden del texto completo)
+  assert.deepEqual(ids([{ amount: '1', id: 'imp_b', clientId: 'cl_boss', dateDispatch: '2026-11-20' }, { amount: '2', id: 'imp_a', clientId: 'cl_boss', dateDispatch: '2026-11-20' }]), ['imp_a', 'imp_b']);
+  // ids repetidos con contenido distinto: el orden es total, asi que no depende de la entrada
+  const x = mk('imp_z', { amount: '100' }), y = mk('imp_z', { amount: '200' });
+  const csv = (l) => win._despPantalla({ imports: l, clients }, fondos(), AHORA, {}).csv;
+  assert.equal(csv([x, y]), csv([y, x]));
+  // la fecha manda sobre el id (descendente)
+  assert.deepEqual(ids([mk('imp_a', { dateDispatch: '2026-10-01' }), mk('imp_b', { dateDispatch: '2026-12-01' })]), ['imp_b', 'imp_a']);
+});
+
+test('el ruido de coma flotante no cambia el formato: se redondea a centavos antes de decidir si hay centavos', () => {
+  const f = win._despBs;
+  assert.equal(f(1235.0000000000002), '1.235');
+  assert.equal(f(1234.5600000000002), '1.234,56');
+  assert.equal(f(0.1 + 0.2), '0,30');
+  assert.equal(f(100.1 + 200.2 - 300.3 + 5), '5', 'una suma que da 5,000000000000057');
+  const suma = [0.1, 0.2, 0.3, 1000.4].reduce((s_, x) => s_ + x, 0);
+  assert.equal(f(suma), '1.001', 'la sumatoria por marca produce justo este ruido');
+});
+
+test('de tarde-noche en Bolivia el dia es el local, no el de UTC (el error que solo se ve de 20:00 a medianoche)', () => {
+  const NOCHE = Date.UTC(2026, 11, 10, 1, 0, 0);   // 9-dic 21:00 en La Paz; en UTC ya es el 10
+  const v = win._despFondoVista(fondo({ calculadoEl: '2026-12-09' }), NOCHE);
+  if (new Date(NOCHE).getDate() === 9) {   // el equipo esta en hora de Bolivia
+    assert.equal(win._despFichaVista(imp(), { imports: [imp()], clients, despachoHechos: [] }, fondos(fondo({ calculadoEl: '2026-12-09' })), NOCHE).fondo.dias, 0);
+    assert.equal(v.dias, 0, 'el calculo del 9 es de hoy a las 21:00 del 9 en La Paz');
+  } else {
+    assert.equal(v.dias, 1, 'con el reloj en UTC ya es el dia siguiente');
+  }
+  const m = win._despFondoVista(fondo({ calculadoEl: '2026-12-09' }), Date.UTC(2026, 11, 9, 16, 0, 0));
+  assert.equal(m.dias, 0, 'a mediodia el dia es el 9 en ambas zonas');
 });
 
 test('un codigo con año (CMI187-26) se reconoce igual con guion, espacio o sin separador, y no es CMI187', () => {
@@ -784,14 +814,16 @@ function renderImports({ data, filtro = '', estado = '', fondosEstado, ficha: fi
   const stub = { createElement: (type, p, ...kids) => ({ type, props: p || {}, kids: kids.flat(Infinity) }) };
   const cola = ['despachos', false, null, filtro, estado, false, null, '', {}, fondosEstado, fichaId];   // el orden de los useState
   const useState = (ini) => [cola.length ? cola.shift() : ini, () => {}];
-  const cualquiera = new Proxy(function () {}, { get: () => cualquiera, apply: () => cualquiera });
+  const nada = () => null;
   const portapapeles = [];
   const marcas = { DespachoFicha() {}, CampoTributos() {}, AccionesDespacho() {}, DespachosSinVincular() {} };
   const globales = Object.assign({ React: stub, useState, useEffect: () => {}, window: w, localStorage: { getItem: () => '' },
-    fetch: () => Promise.reject(new Error('x')), navigator: { clipboard: { writeText: (t) => portapapeles.push(t) } }, alert: () => {}, IMPORT_STATUS_COLORS: {},
+    fetch: () => Promise.reject(new Error('x')), navigator: { clipboard: { writeText: (t) => portapapeles.push(t) } }, alert: () => {}, IMPORT_STATUS_COLORS: {}, Modal: nada, _borrarConDeshacer: nada, _nombreDe: nada, _impLimiteColor: () => '#000', _impLimiteTexto: () => '',
+    _IMP_AUT_COLOR: {}, _objectSpread: Object.assign, IMPORT_STATUSES: ['PENDIENTE', 'RECIBIDO'], 
     _impNum, _impAutoriz, _impHoy, _impDiasLimite, _slicedToArray: (a) => a }, marcas);
-  const ambito = new Proxy(globales, { has: (t, k) => typeof k === 'string' && k !== 'arguments',
-    get: (t, k) => (typeof k === 'symbol' ? undefined : (k in t ? t[k] : cualquiera)) });
+  // El ambito NO inventa nada: solo los nombres de la lista explicita; el resto (undefined, NaN, Date, Math...) cae
+  // a los globales reales de Node. Un nombre que falte da ReferenceError, que es lo que debe pasar.
+  const ambito = new Proxy(globales, { has: (t, k) => typeof k === 'string' && k in t, get: (t, k) => (typeof k === 'symbol' ? undefined : t[k]) });
   const Comp = new Function('__a', 'with (__a) { ' + IMPORTS_SRC + '; return ImportsScreen; }')(ambito);
   const arbol = Comp({ data, setData: () => {} });
   return { arbol, portapapeles, marcas };
@@ -802,10 +834,14 @@ const datosPant = () => ({ imports: [imp({ id: 'imp_b', clientId: 'cl_boss', sta
 test('ImportsScreen le pasa a la pantalla los fondos que cargo, no nulos', () => {
   const F = fondos();
   const { w, reg } = espiar('_despPantalla');
+  const antes = Date.now();
   renderImports({ data: datosPant(), fondosEstado: F, win: w });
   assert.equal(reg.length, 1);
   assert.equal(reg[0][1], F, 'los fondos del estado llegan tal cual');
   assert.equal(reg[0][0].imports.length, 2);
+  const a = reg[0][2];
+  assert.equal(typeof a, 'number');
+  assert.ok(a >= antes && a <= Date.now(), 'la hora es la del reloj de verdad, no un valor fijo: ' + a);
 });
 
 test('el boton Exportar CSV copia lo filtrado: con el filtro de marca puesto, solo esa marca', () => {

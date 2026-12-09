@@ -607,7 +607,9 @@ test('_lbpAlertas no cambio', () => {
   const sha = crypto.createHash('sha256').update(fuente, 'utf8').digest('hex');
   // 9-dic-2026 (v5.99): cambio a proposito, regla 6 de autorizacion previa de
   // importacion (tests/autorizacion_previa.test.mjs). Hash nuevo puesto a mano.
-  assert.equal(sha, '0f7623f139101166548dbd6f14a6942697fde0a4d2af778042235777c658f03e',
+  // 9-dic-2026 (ficha de despacho, ronda 4): el monto de tributos de la linea de aduana usa el formateador unico
+  // window._despBs (centavos si los hay, sin toLocaleString). Hash nuevo puesto a mano.
+  assert.equal(sha, '0b8d11ab349701f0bb635002598cafc8a2c334f0ea534ac9a8fdaec2e908043c',
     'window._lbpAlertas tiene que quedar intacta en esta tarea');
 });
 

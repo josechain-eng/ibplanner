@@ -278,7 +278,7 @@
       var marca=ci?(ci.businessName||ci.name):'Sin asignar';
       var trib=_impNum(imp.tributos);
       _adu.push({id:'aduana_'+imp.id,icon:d<0?'🛑':'🏛',color:d<=0?'#ef4444':'#FF9800',
-        msg:marca+' '+(imp.season||'despacho')+' — aduana '+_impLimiteTexto(d)+(trib?' · Bs '+Math.round(trib).toLocaleString():''),
+        msg:marca+' '+(imp.season||'despacho')+' — aduana '+_impLimiteTexto(d)+(trib?' · Bs '+window._despBs(trib):''),
         route:'imports',_d:d});
     });
     _adu.sort(function(a,b){return a._d-b._d;});
@@ -3516,7 +3516,14 @@ window._despPantalla = function(data, fondos, ahoraMs, filtro){
     return (!porMarca || name.toLowerCase().includes(porMarca)) && (!f.estado || imp.status === f.estado);
   }).sort(function(a, b){
     // fecha descendente; con la misma fecha, por id: dos exportaciones del mismo dia salen iguales
-    return (b.dateDispatch || '').localeCompare(a.dateDispatch || '') || String(a.id || '').localeCompare(String(b.id || ''));
+    // comparacion por unidades de codigo (igual en todas las maquinas, a diferencia de localeCompare);
+    // el ultimo criterio (el contenido) hace el orden total aunque un id venga repetido
+    var fa = a.dateDispatch || '', fb = b.dateDispatch || '';
+    if (fa !== fb) return fa < fb ? 1 : -1;
+    var ia = String(a.id || ''), ib = String(b.id || '');
+    if (ia !== ib) return ia < ib ? -1 : 1;
+    var ja = JSON.stringify(a), jb = JSON.stringify(b);
+    return ja < jb ? -1 : (ja > jb ? 1 : 0);
   });
   var lista = filtradas.map(function(imp){
     var tr = window._despTributos(imp, fondos, ahoraMs);
