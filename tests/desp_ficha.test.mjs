@@ -978,7 +978,7 @@ test('A4: un despacho nuevo se crea con su id y adelante de la lista', () => {
   assert.equal(out.length, 2);
   assert.equal(out[0].id, 'imp_nuevo');
   assert.equal(out[0].season, 'PF27');
-  assert.equal(out[0].embarque, 'IMP-052-26', 'el codigo se guarda en su forma canonica');
+  assert.equal(out[0].embarque, 'IMP-52-26', 'el codigo se guarda en su forma canonica, sin los ceros de adelante');
   assert.equal(out[0].embarqueAuto, false, 'escrito por una persona');
   assert.equal(out[1].id, 'imp_viejo');
 });
@@ -1091,4 +1091,38 @@ test('A9: la pantalla no se cae con nulos ni con listas que no son listas', () =
   const P = win._despPantalla({ imports: [null, bueno, 'x'], clients: [null].concat(clients) }, fondos(), AHORA, {});
   assert.deepEqual(P.lista.map((x) => x.imp.id), ['imp_b']);
   assert.deepEqual(Object.keys(P.resumen), ['Boss'], 'el nulo se colo como una marca fantasma en el resumen');
+});
+
+// ---------------------------------------------------------------------------
+// A10: IMP-52-26 y IMP-052-26 eran dos embarques distintos
+// ---------------------------------------------------------------------------
+// Efecto medido: la bitacora se PARTE en dos y la ficha muestra la mitad de las citas sin
+// decir que falta la otra mitad.
+test('A10: _despCanon normaliza los ceros de adelante', () => {
+  const c = win._despCanon;
+  assert.equal(c('IMP-052-26'), c('IMP-52-26'));
+  assert.equal(c('imp 0052 26'), c('IMP-52-26'));
+  assert.equal(c('IMP-052-26'), 'IMP-52-26', 'el canonico se guarda sin los ceros de adelante');
+  assert.equal(c('IMP-000052-26'), 'IMP-52-26');
+  // lo que no es un cero de adelante no se toca
+  assert.equal(c('IMP-520-26'), 'IMP-520-26');
+  assert.equal(c('IMP-105-26'), 'IMP-105-26');
+  // un numero larguisimo no pierde digitos (nada de pasarlo por Number)
+  assert.equal(c('IMP-0' + '9'.repeat(25) + '-26'), 'IMP-' + '9'.repeat(25) + '-26');
+  // los otros formatos siguen igual
+  assert.equal(c('cmi 187'), 'CMI187');
+  assert.equal(c('basura'), null);
+});
+
+test('A10: dos escrituras del mismo embarque cruzan al mismo despacho', () => {
+  const data = {
+    imports: [imp({ id: 'imp_1', embarque: 'IMP-052-26' })],
+    clients,
+    despachoHechos: [hecho('h1', 'ETA Arica 15-12', '2026-12-01', 'IMP-52-26'), hecho('h2', 'Zarpe', '2026-11-20', 'IMP-052-26')],
+  };
+  const P = win._despPantalla(data, sinFondos(), AHORA, {});
+  assert.equal(win._despClaveEmb(P.lista[0].imp.embarque), win._despClaveEmb('IMP-52-26'), 'la clave de cruce sigue partida en dos');
+  const t = todo(pintar(ficha(data.imports[0], data)));
+  assert.ok(t.includes('ETA Arica 15-12'), 'falta la cita escrita con IMP-52-26: ' + t);
+  assert.ok(t.includes('Zarpe'), 'falta la cita escrita con IMP-052-26: ' + t);
 });

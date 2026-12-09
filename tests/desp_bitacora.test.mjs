@@ -332,7 +332,11 @@ test('fuzz: dos dispositivos con altas, bajas y recortes al azar convergen y no 
         dev[i] = indexar(dev[i], emb, hs);
         for (const h of dev[i].despachoHechos) if (!agregadas.has(h.id)) agregadas.set(h.id, h);
         // lo que entro y se recorto en el mismo paso tambien cuenta como agregado
-        for (const h of hs) { const id = win._despHechoId(emb, h.id, h.texto); if (!agregadas.has(id)) agregadas.set(id, { id, embarque: emb, fecha: h.fecha }); }
+        // El id y el embarque se anotan con el ref CANONICO, que es con el que los arma el
+        // codigo. Desde A10 (9-dic-2026) el canonico de IMP-052-26 es IMP-52-26, asi que anotar
+        // el ref crudo daba otro id y otra cuenta para el tope de 50 por embarque.
+        const can = win._despCanon(emb) || emb;
+        for (const h of hs) { const id = win._despHechoId(can, h.id, h.texto); if (!agregadas.has(id)) agregadas.set(id, { id, embarque: can, fecha: h.fecha }); }
       } else if (q < 0.75 && dev[i].despachoHechos.length) {
         const x = pick(dev[i].despachoHechos);
         borradasAMano.add(x.id);

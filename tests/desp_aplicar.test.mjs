@@ -847,11 +847,18 @@ test('la compuerta marca el vinculo que infiere con embarqueAuto', () => {
   assert.equal(imp0(r).embarqueAuto, true);
 });
 
-test('el embarque se guarda normalizado: cmi-187 -> CMI187, imp 052 26 -> IMP-052-26', () => {
+test('el embarque se guarda normalizado: cmi-187 -> CMI187, imp 052 26 -> IMP-52-26', () => {
+  // 9-dic-2026 (A10): el canonico ya no guarda los ceros de adelante -- IMP-052-26 e
+  // IMP-52-26 son el mismo embarque y tratarlos como dos PARTIA la bitacora en dos.
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: ' cmi-187 ' })], HOY)), 'CMI187');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 052 26' })], HOY)), 'IMP-052-26');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'vbr imp-052-26' })], HOY)), 'VBR-IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 052 26' })], HOY)), 'IMP-52-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 52 26' })], HOY)), 'IMP-52-26', 'las dos escrituras tienen que dar el MISMO embarque');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'vbr imp-052-26' })], HOY)), 'VBR-IMP-52-26');
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CTI260' })], HOY)), 'CTI260');
+  // y una cita que llega con la otra escritura cae en el despacho que ya existe, sin aviso
+  const r = aplicar(BASE({ embarque: 'IMP-52-26' }), [acc({ etaArica: '2026-12-15' }, { ref: 'IMP-052-26' })], HOY);
+  assert.equal(imp0(r).etaArica, '2026-12-15');
+  assert.deepEqual(r.avisos, []);
 });
 
 test('un ref que no es un codigo completo no se graba como embarque', () => {
@@ -866,11 +873,13 @@ test('IMP sin anio no bloquea despues a IMP-009-26', () => {
   const r1 = aplicar(BASE(), [acc({}, { ref: 'IMP-009' })], HOY);
   const r2 = aplicar({ imports: r1.imports, despachoHechos: [] }, [acc({ etaArica: '2026-12-15' }, { ref: 'IMP-009-26' })], HOY);
   assert.equal(imp0(r2).etaArica, '2026-12-15');
-  assert.equal(emb(r2), 'IMP-009-26');
+  // 9-dic-2026 (A10): el canonico ya no guarda los ceros de adelante -- IMP-052-26 e
+  // IMP-52-26 son el mismo embarque y tratarlos como dos PARTIA la bitacora en dos.
+  assert.equal(emb(r2), 'IMP-9-26');
 });
 
 test('el mismo embarque con varios separadores es el mismo (con y sin banderas)', () => {
-  for (const [guardado, ref] of [['VBR-IMP-052-26', 'VBR IMP 052 26'], ['VBR-IMP-052-26', 'vbr  imp -052- 26'], ['IMP-052-26', 'imp 052 26'], ['CMI187', 'CMI 187'], ['CMI187', 'cmi-187']]) {
+  for (const [guardado, ref] of [['VBR-IMP-52-26', 'VBR IMP 052 26'], ['VBR-IMP-052-26', 'vbr  imp -052- 26'], ['IMP-052-26', 'imp 52 26'], ['CMI187', 'CMI 187'], ['CMI187', 'cmi-187']]) {
     const r = aplicar(BASE({ embarque: guardado }), [acc({ etaArica: '2026-12-15' }, { ref })], HOY);
     assert.equal(imp0(r).etaArica, '2026-12-15', guardado + ' vs ' + ref);
     assert.deepEqual(r.avisos, []);
@@ -1025,12 +1034,14 @@ test('forma canonica: CMI187-01 se guarda como CMI187-01 (no como CMI187 ni con 
 });
 
 test('separadores: tabulador, sin separador, guion entre VBR e IMP, espacios alrededor', () => {
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp\t052\t26' })], HOY)), 'IMP-052-26');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBRIMP-052-26' })], HOY)), 'VBR-IMP-052-26');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR-IMP-052-26' })], HOY)), 'VBR-IMP-052-26');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR - IMP - 052 - 26' })], HOY)), 'VBR-IMP-052-26');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR\tIMP\t052\t26' })], HOY)), 'VBR-IMP-052-26');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'IMP052-26' })], HOY)), 'IMP-052-26');
+  // 9-dic-2026 (A10): el canonico ya no guarda los ceros de adelante -- IMP-052-26 e
+  // IMP-52-26 son el mismo embarque y tratarlos como dos PARTIA la bitacora en dos.
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp\t052\t26' })], HOY)), 'IMP-52-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBRIMP-052-26' })], HOY)), 'VBR-IMP-52-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR-IMP-052-26' })], HOY)), 'VBR-IMP-52-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR - IMP - 052 - 26' })], HOY)), 'VBR-IMP-52-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR\tIMP\t052\t26' })], HOY)), 'VBR-IMP-52-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'IMP052-26' })], HOY)), 'IMP-52-26');
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'cti 260' })], HOY)), 'CTI260');
 });
 
@@ -1062,7 +1073,7 @@ test('los avisos de hechos llevan campo "hecho"; el de forzar sin codigo lleva c
 
 test('codigos con 9 en el numero y en el anio', () => {
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI199' })], HOY)), 'CMI199');
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 059 29' })], HOY)), 'IMP-059-29');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 059 29' })], HOY)), 'IMP-59-29');   // A10: sin el cero de adelante
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI187-99' })], HOY)), 'CMI187-99');
 });
 
@@ -1080,7 +1091,7 @@ test('canon: numero cero y anio imposible no son codigos', () => {
   for (const ref of ['CMI0', 'CMI00', 'CTI000', 'IMP-0-00', 'IMP-052-00', 'IMP-052-19', 'IMP-000-26', 'VBR-IMP-052-00', 'VBR-IMP-0-26']) {
     assert.equal(emb(aplicar(BASE(), [acc({}, { ref })], HOY)), undefined, ref);
   }
-  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'IMP-052-20' })], HOY)), 'IMP-052-20');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'IMP-052-20' })], HOY)), 'IMP-52-20');   // A10: sin el cero de adelante
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI10' })], HOY)), 'CMI10');
   assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI187 26' })], HOY)), 'CMI187-26');
 });

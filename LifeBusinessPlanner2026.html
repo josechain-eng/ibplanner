@@ -2994,9 +2994,14 @@ window._despCanon = function(r){
   var m = /^(CMI|CTI|IMP|(VBR)[\s-]*IMP)[\s-]*(\d+)(?:[\s-]+(\d{2}))?$/i.exec(String(r).trim());
   if (!m) return null;
   if (!/[1-9]/.test(m[3])) return null;               // numero cero: no es un codigo
+  // Los ceros de adelante no distinguen un embarque: IMP-052-26 e IMP-52-26 son el mismo, y
+  // tratarlos como dos PARTIA la bitacora en dos, con la ficha mostrando la mitad de las citas
+  // sin decir que falta la otra mitad (9-dic-2026). Se recortan con replace, no con Number:
+  // un numero de 25 digitos perderia precision al pasar por un float.
+  var num = m[3].replace(/^0+/, '');                  // el test de [1-9] garantiza que queda algo
   var pre = m[2] ? 'VBR-IMP' : m[1].toUpperCase();
-  if (pre === 'CMI' || pre === 'CTI') return pre + m[3] + (m[4] ? '-' + m[4] : '');
-  return (m[4] && +m[4] >= 20) ? pre + '-' + m[3] + '-' + m[4] : null;   // el anio, desde 2020
+  if (pre === 'CMI' || pre === 'CTI') return pre + num + (m[4] ? '-' + m[4] : '');
+  return (m[4] && +m[4] >= 20) ? pre + '-' + num + '-' + m[4] : null;   // el anio, desde 2020
 };
 
 // Estricta: lo unico que escribe en `imports` y en `despachoHechos`.
