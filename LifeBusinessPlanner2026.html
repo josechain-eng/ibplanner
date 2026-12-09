@@ -2912,8 +2912,19 @@ window._despAplicar = function(data, acciones, hoy){
   var REG = {estado:'status', etaArica:'etaArica', etaAduana:'etaAduana', etaStorage:'etaStorage',
     limiteAduana:'limiteAduana', bultos:'bultos', bl:'bl', via:'via',
     autorizacion:'autorizacion', autorizacionFecha:'autorizacionFecha'};
-  var CODIGO = /^(CMI|CTI|IMP|VBR-IMP)[- ]?\d+(-\d{2})?$/i;
-  var norm = function(s){ return String(s).toUpperCase().replace(/[\s-]+/g, ''); };
+  // Un codigo de embarque COMPLETO, en su forma canonica, o null. CMI/CTI van
+  // pegados al numero (CMI187); IMP y VBR-IMP llevan el anio de dos digitos
+  // (IMP-052-26) y sin el no son un codigo: IMP-009 no se graba. Un sufijo de
+  // dos digitos en CMI/CTI (CMI187-01) es otro codigo, no el mismo: probablemente
+  // un despacho parcial, y adivinar que es el mismo embarque es el error que
+  // el bloqueo de vinculo evita.
+  var canon = function(r){
+    var m = /^(CMI|CTI|IMP|(VBR)[\s-]*IMP)[\s-]*(\d+)(?:[\s-]+(\d{2}))?$/i.exec(String(r).trim());
+    if (!m) return null;
+    var pre = m[2] ? 'VBR-IMP' : m[1].toUpperCase();
+    if (pre === 'CMI' || pre === 'CTI') return pre + m[3] + (m[4] ? '-' + m[4] : '');
+    return m[4] ? pre + '-' + m[3] + '-' + m[4] : null;
+  };
   var clave = function(emb, id, texto){ return emb+'\u0001'+id+'\u0001'+texto; };
   var visto = Object.create(null);
   bit.forEach(function(x){
@@ -2934,10 +2945,15 @@ window._despAplicar = function(data, acciones, hoy){
       if (hayCampos || a.operacion !== undefined) no(null, a.importId ? 'el despacho vinculado ya no existe: no se escribió nada en él' : 'hilo sin despacho vinculado: no se escribió nada en un despacho');
     } else {
       var imp = imports[idx];
-      var esCodigo = CODIGO.test(ref);
-      if (esCodigo && imp.embarque && norm(imp.embarque) !== norm(ref)) {
-        no(null, 'el despacho ya tiene otro embarque ('+imp.embarque+'): no se escribió nada en él', imp.id);
+      var code = canon(ref);
+      var forzar = a.forzarEmbarque === true;   // solo lo pone la tarjeta cuando la persona confirma
+      var actual = imp.embarque ? (canon(imp.embarque) || String(imp.embarque)) : '';
+      if (imp.status === 'RECIBIDO' || imp.status === 'CANCELADO') {
+        no(null, 'el despacho está '+imp.status+' (cerrado): no se escribió nada en él', imp.id);
+      } else if (code && actual && actual !== code && !forzar) {
+        no(null, 'el despacho ya tiene el embarque '+imp.embarque+' ('+(imp.embarqueAuto ? 'inferido por el sistema' : 'fijado por una persona')+') y este hilo es '+code+': no se escribió nada en él; si es el mismo embarque, confirmá el vínculo en la tarjeta', imp.id);
       } else {
+        if (forzar && !code) no('embarque', 'forzar el vínculo exige un código de embarque completo: no se reescribió', imp.id);
         var rev = window._despRevisar(campos, imp, hoy);
         rev.avisos.forEach(function(x){ no(x.campo, x.motivo, imp.id); });
         var nuevo = Object.assign({}, imp);
@@ -2950,11 +2966,17 @@ window._despAplicar = function(data, acciones, hoy){
           puesto(k, viejo === undefined || viejo === null ? '' : viejo, v);
         });
         // El vinculo: embarque y operacion se escriben la primera vez y despues
-        // no se pisan (si Pepe los edito, manda Pepe).
-        if (esCodigo && !nuevo.embarque) { nuevo.embarque = ref; puesto('embarque', '', ref); }
-        if (typeof a.operacion === 'string' && a.operacion.trim() && a.operacion.length <= 200 && !nuevo.operacion) {
-          nuevo.operacion = a.operacion; puesto('operacion', '', a.operacion);
-        } else if (a.operacion !== undefined && !nuevo.operacion) {
+        // solo se reescriben con forzarEmbarque (confirmado por una persona).
+        // embarqueAuto distingue lo que infirio la compuerta de lo afirmado.
+        if (code && (!nuevo.embarque || (forzar && actual !== code))) {
+          var embViejo = nuevo.embarque || '';
+          nuevo.embarque = code; nuevo.embarqueAuto = !forzar; puesto('embarque', embViejo, code);
+        }
+        var opOk = typeof a.operacion === 'string' && a.operacion.trim() && a.operacion.length <= 200;
+        if (opOk && (!nuevo.operacion || (forzar && code && nuevo.operacion !== a.operacion))) {
+          var opViejo = nuevo.operacion || '';
+          nuevo.operacion = a.operacion; puesto('operacion', opViejo, a.operacion);
+        } else if (a.operacion !== undefined && !opOk && !nuevo.operacion) {
           no('operacion', 'operación que no es un texto razonable, no se escribe', imp.id);
         }
         imports[idx] = nuevo;
@@ -2971,10 +2993,12 @@ window._despAplicar = function(data, acciones, hoy){
       if (f === null || f < MIN || f > hMs + DIA) { no('hecho', 'hecho con fecha ilegible o fuera de rango'); return; }
       // El texto es una cita literal: se valida, nunca se transforma.
       if (typeof x.texto !== 'string' || !x.texto.trim() || x.texto.length > 1000) { no('hecho', 'hecho con texto vacío, que no es texto o de más de 1000 caracteres'); return; }
-      var k = clave(ref, id, x.texto);
+      // el embarque es un codigo, no prosa: se guarda normalizado y la dedup usa esa forma
+      var emb = canon(ref) || ref;
+      var k = clave(emb, id, x.texto);
       if (visto[k]) return;
       visto[k] = 1;
-      nuevos.push({id:id, embarque:ref, fecha:x.fecha, texto:x.texto});
+      nuevos.push({id:id, embarque:emb, fecha:x.fecha, texto:x.texto});
       aplicadas.push({ref:ref, hecho:id});
     });
   });

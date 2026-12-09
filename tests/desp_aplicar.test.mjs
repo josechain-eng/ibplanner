@@ -134,7 +134,7 @@ test('un correo no reabre un despacho RECIBIDO ni uno CANCELADO', () => {
   for (const base of ['RECIBIDO', 'CANCELADO']) {
     const r = run({ estado: 'EN_ADUANA' }, { status: base });
     assert.equal(imp0(r).status, base);
-    assert.ok(r.avisos.some(a => a.campo === 'estado'));
+    assert.ok(r.avisos.some(a => new RegExp(base).test(a.motivo)));
   }
 });
 
@@ -341,8 +341,15 @@ test('el vinculo escribe el embarque y la operacion en el registro la primera ve
   assert.equal(imp0(r).operacion, '16/03/2026 (00165148-51)');
 });
 
-test('el embarque y la operacion que ya tiene el registro (editados por Pepe) no se pisan', () => {
-  const r = aplicar(BASE({ embarque: 'CMI999', operacion: 'la de Pepe' }), [acc({}, { operacion: 'otra' })], HOY);
+test('la operacion que ya tiene el registro no se pisa (mismo embarque, sin forzar)', () => {
+  const r = aplicar(BASE({ embarque: 'CMI187', operacion: 'la de Pepe' }), [acc({}, { operacion: 'otra' })], HOY);
+  assert.equal(imp0(r).embarque, 'CMI187');
+  assert.equal(imp0(r).operacion, 'la de Pepe');
+  assert.equal(r.avisos.length, 0);
+});
+
+test('un ref que no es codigo no pisa el embarque ni la operacion que ya tiene el registro', () => {
+  const r = aplicar(BASE({ embarque: 'CMI999', operacion: 'la de Pepe' }), [acc({}, { ref: 'asunto libre', operacion: 'otra' })], HOY);
   assert.equal(imp0(r).embarque, 'CMI999');
   assert.equal(imp0(r).operacion, 'la de Pepe');
 });
@@ -824,4 +831,232 @@ test('el orden de la bitacora aguanta 300 tandas al azar (semilla fija)', () => 
     const r = aplicar(BASE(), [acc({}, { hechos: hs })], HOY);
     assert.deepEqual(r.despachoHechos.map(h => h.id), esperado, JSON.stringify(hs.map(h => h.fecha)));
   }
+});
+
+// ================= Ronda 1 =================
+const emb = (r) => imp0(r).embarque;
+
+test('la compuerta marca el vinculo que infiere con embarqueAuto', () => {
+  const r = aplicar(BASE(), [acc({})], HOY);
+  assert.equal(emb(r), 'CMI187');
+  assert.equal(imp0(r).embarqueAuto, true);
+});
+
+test('el embarque se guarda normalizado: cmi-187 -> CMI187, imp 052 26 -> IMP-052-26', () => {
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: ' cmi-187 ' })], HOY)), 'CMI187');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 052 26' })], HOY)), 'IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'vbr imp-052-26' })], HOY)), 'VBR-IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CTI260' })], HOY)), 'CTI260');
+});
+
+test('un ref que no es un codigo completo no se graba como embarque', () => {
+  for (const ref of ['CMI187 pagos', 'xCMI187', 'CMI187x', 'IMP-009', 'IMP-052-2', 'IMP-052-260', 'CMI', 'ABC123', 'pagos CMI187']) {
+    const r = aplicar(BASE(), [acc({ etaArica: '2026-12-15' }, { ref })], HOY);
+    assert.equal(emb(r), undefined, ref);
+    assert.equal(imp0(r).etaArica, '2026-12-15', ref);
+  }
+});
+
+test('IMP sin anio no bloquea despues a IMP-009-26', () => {
+  const r1 = aplicar(BASE(), [acc({}, { ref: 'IMP-009' })], HOY);
+  const r2 = aplicar({ imports: r1.imports, despachoHechos: [] }, [acc({ etaArica: '2026-12-15' }, { ref: 'IMP-009-26' })], HOY);
+  assert.equal(imp0(r2).etaArica, '2026-12-15');
+  assert.equal(emb(r2), 'IMP-009-26');
+});
+
+test('el mismo embarque con varios separadores es el mismo (con y sin banderas)', () => {
+  for (const [guardado, ref] of [['VBR-IMP-052-26', 'VBR IMP 052 26'], ['VBR-IMP-052-26', 'vbr  imp -052- 26'], ['IMP-052-26', 'imp 052 26'], ['CMI187', 'CMI 187'], ['CMI187', 'cmi-187']]) {
+    const r = aplicar(BASE({ embarque: guardado }), [acc({ etaArica: '2026-12-15' }, { ref })], HOY);
+    assert.equal(imp0(r).etaArica, '2026-12-15', guardado + ' vs ' + ref);
+    assert.deepEqual(r.avisos, []);
+  }
+});
+
+test('CMI187-01 NO es CMI187 (sufijo = posible parcial): bloquea, no se adivina', () => {
+  const r = aplicar(BASE({ embarque: 'CMI187' }), [acc({ etaArica: '2026-12-15' }, { ref: 'CMI187-01' })], HOY);
+  assert.equal(imp0(r).etaArica, '');
+  assert.equal(emb(r), 'CMI187');
+});
+
+test('vinculo en conflicto: el aviso nombra los dos codigos y dice como salir', () => {
+  const r = aplicar(BASE({ embarque: 'CMI999', embarqueAuto: true }), [acc({ etaArica: '2026-12-15' }, { ref: 'cmi-187' })], HOY);
+  const m = r.avisos[0].motivo;
+  assert.match(m, /CMI999/); assert.match(m, /CMI187/); assert.match(m, /confirm/i);
+  assert.match(m, /inferido/);
+  const r2 = aplicar(BASE({ embarque: 'CMI999', embarqueAuto: false }), [acc({}, { ref: 'CMI187' })], HOY);
+  assert.match(r2.avisos[0].motivo, /persona/);
+});
+
+test('forzarEmbarque: true reescribe el vinculo (embarque y operacion) y aplica los campos', () => {
+  const r = aplicar(BASE({ embarque: 'CMI999', embarqueAuto: true, operacion: 'vieja' }),
+    [acc({ etaArica: '2026-12-15' }, { forzarEmbarque: true, operacion: 'nueva' })], HOY);
+  assert.equal(emb(r), 'CMI187');
+  assert.equal(imp0(r).embarqueAuto, false);
+  assert.equal(imp0(r).operacion, 'nueva');
+  assert.equal(imp0(r).etaArica, '2026-12-15');
+  const e = r.aplicadas.find(x => x.campo === 'embarque');
+  assert.equal(e.de, 'CMI999'); assert.equal(e.a, 'CMI187');
+  assert.equal(r.aplicadas.find(x => x.campo === 'operacion').de, 'vieja');
+  assert.deepEqual(r.avisos, []);
+});
+
+test('solo forzarEmbarque === true fuerza (no "true", no 1, no objeto)', () => {
+  for (const f of ['true', 1, {}, [], 'si', false, null, undefined]) {
+    const r = aplicar(BASE({ embarque: 'CMI999' }), [acc({ etaArica: '2026-12-15' }, { forzarEmbarque: f })], HOY);
+    assert.equal(emb(r), 'CMI999', JSON.stringify(f));
+    assert.equal(imp0(r).etaArica, '', JSON.stringify(f));
+  }
+});
+
+test('forzar con un ref que no es codigo completo no reescribe el vinculo y avisa', () => {
+  const r = aplicar(BASE({ embarque: 'CMI999' }), [acc({}, { ref: 'IMP-009', forzarEmbarque: true })], HOY);
+  assert.equal(emb(r), 'CMI999');
+  assert.ok(r.avisos.some(a => /c[oó]digo/i.test(a.motivo)));
+});
+
+test('forzar sobre un despacho sin conflicto no cambia nada raro (mismo embarque, sin avisos)', () => {
+  const r = aplicar(BASE({ embarque: 'CMI187', embarqueAuto: true }), [acc({ etaArica: '2026-12-15' }, { forzarEmbarque: true })], HOY);
+  assert.equal(imp0(r).etaArica, '2026-12-15');
+  assert.deepEqual(r.avisos, []);
+  assert.equal(r.aplicadas.some(x => x.campo === 'embarque'), false);
+});
+
+test('la compuerta nunca se pone forzarEmbarque a si misma: dos hilos del mismo despacho, el segundo avisa', () => {
+  const r = aplicar(BASE(), [acc({ etaArica: '2026-12-15' }, { ref: 'CMI187' }), acc({ etaAduana: '2026-12-20' }, { ref: 'CMI188' })], HOY);
+  assert.equal(emb(r), 'CMI187');
+  assert.equal(imp0(r).etaAduana, '');
+  assert.match(r.avisos[0].motivo, /CMI187/); assert.match(r.avisos[0].motivo, /CMI188/);
+});
+
+test('un despacho RECIBIDO o CANCELADO no recibe ningun campo (ni fechas ni bultos) y deja aviso', () => {
+  for (const st of ['RECIBIDO', 'CANCELADO']) {
+    const base = BASE({ status: st, etaArica: '2026-11-01', bultos: '5' });
+    const r = aplicar(base, [acc({ etaArica: '2026-12-15', bultos: '9', via: 'AEREO', bl: 'ABCDE12345', estado: 'EN_ADUANA' }, { operacion: 'op' })], HOY);
+    assert.equal(JSON.stringify(r.imports), JSON.stringify(base.imports), st);
+    assert.equal(r.avisos.length, 1, st);
+    assert.match(r.avisos[0].motivo, new RegExp(st));
+    assert.equal(r.aplicadas.length, 0);
+  }
+});
+
+test('un despacho cerrado igual deja entrar los hechos del hilo', () => {
+  const r = aplicar(BASE({ status: 'RECIBIDO' }), [acc({ etaArica: '2026-12-15' }, { hechos: [hecho()] })], HOY);
+  assert.equal(r.despachoHechos.length, 1);
+});
+
+test('la bitacora guarda el embarque normalizado y deduplica por esa forma', () => {
+  const r = aplicar(BASE(), [acc({}, { ref: 'CMI187', hechos: [hecho()] }), acc({}, { ref: 'cmi-187', hechos: [hecho()] })], HOY);
+  assert.equal(r.despachoHechos.length, 1);
+  assert.equal(r.despachoHechos[0].embarque, 'CMI187');
+  const r2 = aplicar({ imports: [], despachoHechos: r.despachoHechos }, [acc({}, { ref: 'CMI 187', hechos: [hecho()] })], HOY);
+  assert.equal(r2.despachoHechos.length, 1);
+});
+
+test('la bitacora: un ref que no es codigo se guarda recortado, sin normalizar', () => {
+  const r = aplicar(BASE(), [acc({}, { ref: '  cotizacion aerea  ', hechos: [hecho()] })], HOY);
+  assert.equal(r.despachoHechos[0].embarque, 'cotizacion aerea');
+});
+
+test('la bitacora: mismo texto con distinto msgId son dos citas (el id forma parte de la clave)', () => {
+  const r = aplicar(BASE(), [acc({}, { hechos: [hecho({ id: 'm1' }), hecho({ id: 'm2' })] })], HOY);
+  assert.equal(r.despachoHechos.length, 2);
+});
+
+test('id manda sobre msgId cuando vienen los dos y distintos; msgId solo tambien sirve', () => {
+  const h1 = Object.assign(hecho({ id: 'el-id' }), { msgId: 'el-msgid' });
+  assert.equal(aplicar(BASE(), [acc({}, { hechos: [h1] })], HOY).despachoHechos[0].id, 'el-id');
+  const h2 = { msgId: 'solo-msgid', fecha: '2026-12-01', texto: 't' };
+  assert.equal(aplicar(BASE(), [acc({}, { hechos: [h2] })], HOY).despachoHechos[0].id, 'solo-msgid');
+});
+
+test('aplicadas lleva el ref en cada entrada (campos y hechos)', () => {
+  const r = aplicar(BASE(), [acc({ etaArica: '2026-12-15' }, { ref: 'cmi-187', hechos: [hecho()] })], HOY);
+  assert.ok(r.aplicadas.length >= 3);
+  for (const x of r.aplicadas) assert.equal(x.ref, 'cmi-187');
+});
+
+test('claves heredadas de Object.prototype no son del contrato (aplicar, validar y revisar)', () => {
+  const c = { toString: 'x', constructor: 'y', hasOwnProperty: 1, valueOf: 2, isPrototypeOf: 3, __defineGetter__: 4 };
+  const r = aplicar(BASE(), [acc(c, { ref: 'sin codigo' })], HOY);
+  assert.equal(r.avisos.length, 6);
+  assert.equal(camb(r).length, 0);
+  const v = validar({ campos: c }, HOY);
+  assert.deepEqual(v.campos, {});
+  assert.equal(v.avisos.length, 6);
+  assert.deepEqual(revisar(c, null, HOY).conocidos, []);
+  // y lo inverso: una clave del contrato hereda nada de ningun lado
+  assert.deepEqual(Object.keys(validar({ campos: { via: 'AEREO' } }, HOY).campos), ['via']);
+});
+
+test('BL: acepta digitos (incluido 9), letras en ambas mayusculas, / y -; rechaza _ . espacio', () => {
+  for (const b of ['HLCU9BC126/0848321', 'AZaz09-/9Z', 'Z9999-9999', 'a/b-c9z0A', '9ABCD', '0ABCD']) {
+    assert.equal(imp0(run({ bl: b })).bl, b, b);
+  }
+  for (const b of ['AB_CDE', 'AB.CDE', 'AB CDE', '-ABCDE', '/ABCDE', 'ABCD\\E', 'ABÑCDE']) {
+    assert.equal(imp0(run({ bl: b })).bl, undefined, b);
+  }
+});
+
+test('los nombres de campo de los avisos son los del contrato, uno por uno', () => {
+  const malos = { estado: 'RECIBIDO', etaArica: 'x', etaAduana: 'x', etaStorage: 'x', limiteAduana: 'x', bultos: 'x',
+    bl: '<>', via: 'x', autorizacion: 'x', autorizacionFecha: 'x' };
+  const r = aplicar(BASE(), [acc(malos, { ref: 'sin codigo' })], HOY);
+  assert.deepEqual(r.avisos.map(a => a.campo).sort(), Object.keys(malos).sort());
+  const v = validar({ campos: malos }, HOY);
+  assert.deepEqual(v.avisos.map(a => a.campo).sort(), Object.keys(malos).sort());
+});
+
+test('los nombres de campo de aplicadas son los del contrato (estado, no status)', () => {
+  const buenos = { estado: 'EN_ADUANA', etaArica: '2026-12-15', etaAduana: '2026-12-16', etaStorage: '2026-12-17', limiteAduana: '2026-12-18',
+    bultos: '12', bl: 'ABCDE12345', via: 'AEREO', autorizacion: 'APROBADA', autorizacionFecha: '2026-12-01' };
+  const r = aplicar(BASE(), [acc(buenos, { ref: 'sin codigo' })], HOY);
+  assert.deepEqual(camb(r).map(x => x.campo).sort(), Object.keys(buenos).sort());
+  for (const x of camb(r)) assert.equal(x.a, x.campo === 'bultos' ? '12' : buenos[x.campo]);
+});
+
+test('forma canonica: CMI187-01 se guarda como CMI187-01 (no como CMI187 ni con basura)', () => {
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'cmi 187 01' })], HOY)), 'CMI187-01');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI187-01' })], HOY)), 'CMI187-01');
+});
+
+test('separadores: tabulador, sin separador, guion entre VBR e IMP, espacios alrededor', () => {
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp\t052\t26' })], HOY)), 'IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBRIMP-052-26' })], HOY)), 'VBR-IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR-IMP-052-26' })], HOY)), 'VBR-IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR - IMP - 052 - 26' })], HOY)), 'VBR-IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'VBR\tIMP\t052\t26' })], HOY)), 'VBR-IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'IMP052-26' })], HOY)), 'IMP-052-26');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'cti 260' })], HOY)), 'CTI260');
+});
+
+test('revisar con un despacho cerrado: ni RECIBIDO ni CANCELADO aceptan un estado nuevo, y el aviso los nombra', () => {
+  for (const st of ['RECIBIDO', 'CANCELADO']) {
+    const r = revisar({ estado: 'EN_ADUANA' }, { status: st }, HOY);
+    assert.deepEqual(r.validos, {}, st);
+    assert.match(r.avisos[0].motivo, new RegExp(st));
+  }
+  assert.deepEqual(revisar({ estado: 'EN_ADUANA' }, { status: 'EN_TRÁNSITO' }, HOY).validos, { estado: 'EN_ADUANA' });
+});
+
+test('fechas con 9 en el mes y el dia entran en los cuatro campos', () => {
+  for (const f of FECHAS) assert.equal(imp0(run({ [f]: '2026-09-29' }))[f], '2026-09-29', f);
+});
+
+test('bl: la primera letra puede ser z minuscula o Z mayuscula', () => {
+  assert.equal(imp0(run({ bl: 'zABCD' })).bl, 'zABCD');
+  assert.equal(imp0(run({ bl: 'ZABCD' })).bl, 'ZABCD');
+});
+
+test('los avisos de hechos llevan campo "hecho"; el de forzar sin codigo lleva campo "embarque"', () => {
+  const r = aplicar(BASE(), [acc({}, { hechos: [null, hecho({ id: '' }), hecho({ fecha: 'x' }), hecho({ texto: '' })] }), acc({}, { ref: '', hechos: [hecho()] })], HOY);
+  assert.equal(r.avisos.length, 5);
+  for (const a of r.avisos) assert.equal(a.campo, 'hecho');
+  const f = aplicar(BASE({ embarque: 'CMI999' }), [acc({}, { ref: 'IMP-009', forzarEmbarque: true })], HOY);
+  assert.equal(f.avisos[0].campo, 'embarque');
+});
+
+test('codigos con 9 en el numero y en el anio', () => {
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI199' })], HOY)), 'CMI199');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'imp 059 29' })], HOY)), 'IMP-059-29');
+  assert.equal(emb(aplicar(BASE(), [acc({}, { ref: 'CMI187-99' })], HOY)), 'CMI187-99');
 });
