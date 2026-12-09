@@ -908,25 +908,52 @@ async function handleRequest(request, env) {
       if (!(await _syncKeyValida(env, syncKey))) return json({ error: 'Key no valida' }, 200);
       if (!Array.isArray(b.operaciones)) return json({ error: 'operaciones tiene que ser una lista' }, 200);
       if (b.operaciones.length > 40) return json({ error: 'demasiadas operaciones (max 40)' }, 200);
-      const vistas = {}, limpias = [];
+      const vistas = new Set(), limpias = [];
+      const clave = function (n) { return n.toLowerCase(); };
       for (let i = 0; i < b.operaciones.length; i++) {
         const o = b.operaciones[i];
-        if (!o || typeof o.operacion !== 'string' || !o.operacion.trim()) return json({ error: 'operacion ' + (i + 1) + ': falta el nombre' }, 200);
-        const nombre = o.operacion.trim();
-        if (nombre.length > 120) return json({ error: 'operacion ' + (i + 1) + ': nombre demasiado largo' }, 200);
-        if (vistas[nombre]) return json({ error: 'operacion repetida: ' + nombre }, 200);
-        vistas[nombre] = true;
-        if (o.nivel !== 'FIRME' && o.nivel !== 'SUPUESTO') return json({ error: 'operacion ' + (i + 1) + ': nivel tiene que ser FIRME o SUPUESTO' }, 200);
-        const campos = ['aduanaBs', 'otrosBs', 'totalBs', 'tc'];
-        for (let k = 0; k < campos.length; k++) {
-          if (typeof o[campos[k]] !== 'number' || !isFinite(o[campos[k]])) return json({ error: 'operacion ' + (i + 1) + ': ' + campos[k] + ' tiene que ser un numero' }, 200);
+        const pre = 'operacion ' + (i + 1) + ': ';
+        if (!o || typeof o.operacion !== 'string') return json({ error: pre + 'falta el nombre' }, 200);
+        // sin caracteres de control, espacios colapsados (el lector mete el nombre en un prompt)
+        const sinControl = o.operacion.replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').replace(/ {2,}/g, ' ').trim();
+        if (!sinControl) return json({ error: pre + 'falta el nombre' }, 200);
+        if (sinControl.length > 120) return json({ error: pre + 'nombre demasiado largo (max 120)' }, 200);
+        if (vistas.has(clave(sinControl))) return json({ error: 'operacion repetida: ' + sinControl }, 200);
+        vistas.add(clave(sinControl));
+        if (o.nivel !== 'FIRME' && o.nivel !== 'SUPUESTO') return json({ error: pre + 'nivel tiene que ser FIRME o SUPUESTO' }, 200);
+        const montos = ['aduanaBs', 'otrosBs', 'totalBs', 'tc'];
+        for (let k = 0; k < montos.length; k++) {
+          if (typeof o[montos[k]] !== 'number' || !isFinite(o[montos[k]])) return json({ error: pre + montos[k] + ' tiene que ser un numero' }, 200);
         }
-        limpias.push({ operacion: nombre, aduanaBs: o.aduanaBs, otrosBs: o.otrosBs, totalBs: o.totalBs, tc: o.tc,
-          nivel: o.nivel, calculadoEl: typeof o.calculadoEl === 'string' ? o.calculadoEl.slice(0, 40) : '' });
+        if (o.aduanaBs < 0) return json({ error: pre + 'aduanaBs no puede ser negativo' }, 200);
+        if (o.otrosBs < 0) return json({ error: pre + 'otrosBs no puede ser negativo' }, 200);
+        if (o.totalBs < 0) return json({ error: pre + 'totalBs no puede ser negativo' }, 200);
+        if (!(o.tc > 0)) return json({ error: pre + 'tc tiene que ser mayor que cero' }, 200);
+        // se rechaza, no se recalcula: un total que contradice sus partes es un error del productor
+        if (Math.abs(o.totalBs - (o.aduanaBs + o.otrosBs)) > 0.01) return json({ error: pre + 'totalBs no coincide con aduanaBs + otrosBs' }, 200);
+        // la fecha de calculo es obligatoria: no se estampa la hora del servidor
+        const ce = o.calculadoEl;
+        const mf = typeof ce === 'string' ? ce.match(/^(\d{4})-(\d{2})-(\d{2})(?:T[0-9:.+\-Z]{1,20})?$/) : null;
+        let fechaOk = false;
+        if (mf) { const d = new Date(Date.UTC(+mf[1], +mf[2] - 1, +mf[3])); fechaOk = d.getUTCFullYear() === +mf[1] && d.getUTCMonth() === +mf[2] - 1 && d.getUTCDate() === +mf[3]; }
+        if (!fechaOk) return json({ error: pre + 'calculadoEl tiene que ser una fecha AAAA-MM-DD' }, 200);
+        limpias.push({ operacion: sinControl, aduanaBs: o.aduanaBs, otrosBs: o.otrosBs, totalBs: o.totalBs, tc: o.tc,
+          nivel: o.nivel, calculadoEl: ce });
+      }
+      // lo que ya estaba y no viene ahora: se informa y el conjunto anterior queda respaldado
+      const anteriorTxt = await env.LBP_KV.get('despfondos:' + syncKey);
+      let quitadas = [];
+      if (anteriorTxt) {
+        try {
+          const ahora = new Set(limpias.map(function (x) { return clave(x.operacion); }));
+          quitadas = (JSON.parse(anteriorTxt).operaciones || []).map(function (x) { return x && x.operacion; })
+            .filter(function (n) { return typeof n === 'string' && n && !ahora.has(clave(n)); });
+        } catch (err) { quitadas = []; }
+        await env.LBP_KV.put('despfondos:' + syncKey + ':prev', anteriorTxt);
       }
       const actualizado = new Date().toISOString();
       await env.LBP_KV.put('despfondos:' + syncKey, JSON.stringify({ operaciones: limpias, actualizado: actualizado }));
-      return json({ ok: true, operaciones: limpias.length, actualizado: actualizado }, 200);
+      return json({ ok: true, operaciones: limpias.length, quitadas: quitadas, actualizado: actualizado }, 200);
     }
     if (p === '/despacho-fondos' && request.method === 'GET') {
       const syncKey = url.searchParams.get('key') || '';
