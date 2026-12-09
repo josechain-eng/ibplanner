@@ -2608,7 +2608,7 @@ async function _despachoUpdates(env, url) {
   const resultados = await Promise.all(tandas.map(async function (grupo, gi) {
     const p = _duArmarPrompt(grupo, ctxPrompt);
     const dg = {};
-    const texto = await callClaude(env, [{ role: 'user', content: p.user }], p.system, 4096, dg, 0);
+    const texto = await callClaude(env, [{ role: 'user', content: p.user }], p.system, 4096, dg);
     if (!texto) return { hilos: [], fallo: 'tanda ' + (gi + 1) + ' de ' + tandas.length + ': ' + (dg.motivo || 'sin respuesta') };
     try {
       const m = String(texto).match(/\{[\s\S]*\}/);
@@ -2632,9 +2632,7 @@ async function _despachoUpdates(env, url) {
   return salida;
 }
 
-// temperatura: opcional; solo si es un numero va en el cuerpo (el analisis de despachos pide 0).
-// Sin ella el cuerpo es el de siempre para el chat, los documentos y el briefing.
-async function callClaude(env, messages, system, maxTokens, diag, temperatura) {
+async function callClaude(env, messages, system, maxTokens, diag) {
   const apunta = function(motivo) { if (diag) diag.motivo = motivo; return ''; };
   const apiKey = env.ANTHROPIC_API_KEY;
   if (!apiKey) return apunta('falta el secreto ANTHROPIC_API_KEY en el worker');
@@ -2642,7 +2640,7 @@ async function callClaude(env, messages, system, maxTokens, diag, temperatura) {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify(Object.assign({ model: 'claude-opus-5', max_tokens: maxTokens || 2048, thinking: { type: 'disabled' }, system, messages }, typeof temperatura === 'number' ? { temperature: temperatura } : {}))
+      body: JSON.stringify({ model: 'claude-opus-5', max_tokens: maxTokens || 2048, thinking: { type: 'disabled' }, system, messages })
     });
     if (!res.ok) {
       let detalle = '';
