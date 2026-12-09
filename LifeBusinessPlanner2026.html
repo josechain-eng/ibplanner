@@ -3553,6 +3553,31 @@ window._despLineaIA = function(imp, clients, fondos, ahoraMs){
     + (au ? ' | Autorizacion previa' + (i.via ? ' (' + i.via + ')' : '') + ': ' + au.texto : '')
     + (i.notes ? ' | Obs:' + i.notes : '');
 };
+// Los fondos PUBLICADOS que no cruzan con ningun despacho. El cruce es una cadena de texto
+// libre (`operacion`): si el nombre publicado no calza con ninguno, la ficha dice "No hay
+// fondos publicados para la operación X" y el fondo NO APARECE EN NINGUNA PANTALLA. Un error
+// de tipeo hacia desaparecer Bs 412.000 de la planificacion de caja sin un solo aviso
+// (9-dic-2026). Cruza con la misma clave que el resto del modulo (_despClaveOp).
+window._despFondosHuerfanos = function(imports, fondos, ahoraMs){
+  if (!fondos || typeof fondos !== 'object' || !Array.isArray(fondos.operaciones)) return [];
+  var bs = window._despBs;
+  var usadas = Object.create(null);
+  (Array.isArray(imports) ? imports : []).forEach(function(i){
+    if (!i || typeof i !== 'object') return;
+    var k = window._despClaveOp(i.operacion);
+    if (k) usadas[k] = 1;
+  });
+  return fondos.operaciones.filter(function(o){
+    if (!o || typeof o !== 'object') return false;
+    var k = window._despClaveOp(o.operacion);
+    // sin nombre de operacion no se puede cruzar con nada: no se inventa un huerfano
+    return !!k && !usadas[k] && typeof o.totalBs === 'number' && isFinite(o.totalBs);
+  }).map(function(o){
+    var v = window._despFondoVista(o, ahoraMs);
+    return {operacion:o.operacion, bs:o.totalBs, vista:v,
+      texto:'Bs ' + bs(o.totalBs) + (v.supuesto ? ' · SUPUESTO' : '') + (v.viejo ? ' · calculado hace ' + v.dias + ' días' : '')};
+  });
+};
 // Lo que queda en `imports` al guardar el formulario de un despacho. Devuelve la lista NUEVA.
 //  · `data`: el estado de AHORA (lo que ve `setData`), no la foto de cuando se abrio el modal.
 //  · `previo`: esa foto (el item tal como estaba al abrir), o null si el despacho es nuevo.
@@ -23385,7 +23410,22 @@ var ImportsScreen = function ImportsScreen(_ref_imp) {
               );
             }),
         filtered.length>0&&React.createElement('button',{className:'btn btn-secondary',style:{width:'100%',marginTop:8},onClick:exportCSV},'📋 Exportar CSV'),
-        React.createElement(DespachosSinVincular,{data:data,setData:setData})
+        React.createElement(DespachosSinVincular,{data:data,setData:setData}),
+        (function(){
+          // Fondos publicados que no cruzan con ningun despacho. Sin esto no se ven en NINGUNA
+          // pantalla y un nombre mal escrito borra la plata de la planificacion de caja.
+          var hu = window._despFondosHuerfanos(data&&data.imports, iFondos, Date.now());
+          if (!hu.length) return null;
+          return React.createElement('div',{style:{background:'var(--card)',border:'1px solid #FF9800',borderRadius:10,padding:'12px',marginTop:8}},
+            React.createElement('div',{style:{fontWeight:800,fontSize:13,marginBottom:2}},'💰 Fondos sin despacho ('+hu.length+')'),
+            React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:8}},
+              'Publicados, pero el nombre de la operación no coincide con ningún despacho. Corregí el nombre en el despacho o en la publicación.'),
+            hu.map(function(f,i){
+              return React.createElement('div',{key:i,style:{display:'flex',justifyContent:'space-between',gap:8,fontSize:11,padding:'4px 0',borderTop:i?'1px solid var(--border)':'none'}},
+                React.createElement('span',{style:{fontWeight:700,wordBreak:'break-all'}},f.operacion),
+                React.createElement('span',{style:{color:f.vista.supuesto||f.vista.viejo?'#FF9800':'var(--text-dim)',whiteSpace:'nowrap'}},f.texto));
+            }));
+        })()
       ),
       iTab==='resumen'&&React.createElement('div',null,
         Object.keys(byBrand).length===0

@@ -32,7 +32,7 @@ const win = {};
 const FUNCIONES = ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar',
   '_despAplicar', '_despEscribe', '_despItemId', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch', '_tpFiltrar',
   '_despClaveEmb', '_despClaveOp', '_despBs', '_despMarcaDe', '_despFondosNorm', '_despFondosTraer', '_despFondoDe', '_despFondoVista', '_despTributos', '_despTributosMarcas',
-  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular', '_despPantalla', '_despLineaIA', '_despFormGuardar'];
+  '_despBitacora', '_despComparten', '_despNovedades', '_despFichaVista', '_despFichaForm', '_despCsv', '_despSinVincular', '_despPantalla', '_despLineaIA', '_despFormGuardar', '_despFondosHuerfanos'];
 for (const n of FUNCIONES) {
   new Function('window', '_impAutoriz', '_impHoy', '_impNum', '_impDiasLimite', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy, _impNum, _impDiasLimite);
 }
@@ -1125,4 +1125,58 @@ test('A10: dos escrituras del mismo embarque cruzan al mismo despacho', () => {
   const t = todo(pintar(ficha(data.imports[0], data)));
   assert.ok(t.includes('ETA Arica 15-12'), 'falta la cita escrita con IMP-52-26: ' + t);
   assert.ok(t.includes('Zarpe'), 'falta la cita escrita con IMP-052-26: ' + t);
+});
+
+// ---------------------------------------------------------------------------
+// A11: un fondo publicado que no cruza con ningun despacho no aparecia EN NINGUNA PANTALLA
+// ---------------------------------------------------------------------------
+// El cruce despacho<->fondo es una cadena de texto libre (`operacion`). Si el nombre publicado
+// no calza con ningun despacho, la ficha dice «No hay fondos publicados para la operación X» y
+// el fondo no se ve en ningun lado: un error de tipeo hace desaparecer Bs 412.000 de la
+// planificacion de caja, sin ningun aviso.
+const impOp = (op, o) => imp(Object.assign({ operacion: op }, o || {}));
+
+test('A11: _despFondosHuerfanos lista los fondos que no cruzan con ningun despacho', () => {
+  const F = fondos(fondo({ operacion: 'MARITIMO', totalBs: 412000 }), fondo({ operacion: 'CMI999', totalBs: 95000 }));
+  const h = win._despFondosHuerfanos([impOp('MARITIMO')], F, AHORA);
+  assert.deepEqual(h.map((x) => x.operacion), ['CMI999'], 'no encuentra el fondo huerfano');
+  assert.equal(h[0].bs, 95000);
+  assert.ok(h[0].texto.includes('95.000'), h[0].texto);
+  assert.ok(h[0].vista && typeof h[0].vista.supuesto === 'boolean', 'falta la vista del fondo (nivel, antiguedad)');
+  // el cruce es el MISMO que usa el resto del modulo: espacios y mayusculas no importan
+  assert.deepEqual(win._despFondosHuerfanos([impOp('  maritimo  ')], F, AHORA).map((x) => x.operacion), ['CMI999']);
+  // todos cruzados -> nada que avisar
+  assert.deepEqual(win._despFondosHuerfanos([impOp('MARITIMO'), impOp('CMI999')], F, AHORA), []);
+  // ningun despacho -> los dos son huerfanos
+  assert.deepEqual(win._despFondosHuerfanos([], F, AHORA).map((x) => x.operacion), ['MARITIMO', 'CMI999']);
+  // un fondo sin nombre de operacion no se puede cruzar con nada y no se inventa
+  assert.deepEqual(win._despFondosHuerfanos([], fondos(fondo({ operacion: '' })), AHORA), []);
+  // basura
+  for (const [i2, f2] of [[null, null], ['x', 'x'], [[null], { operaciones: [null, 'x'] }], [[null], { estado: 'error' }]])
+    assert.deepEqual(win._despFondosHuerfanos(i2, f2, AHORA), []);
+  // nulos en la lista de despachos no tiran nada ni cuentan como cruce
+  assert.deepEqual(win._despFondosHuerfanos([null, impOp('MARITIMO')], F, AHORA).map((x) => x.operacion), ['CMI999']);
+});
+
+test('A11: la pantalla de Despachos muestra la seccion «Fondos sin despacho»', () => {
+  const F = fondos(fondo({ operacion: 'CMI999', totalBs: 95000 }));
+  const d = { imports: [impOp('MARITIMO', { id: 'imp_b', clientId: 'cl_boss' })], clients, despachoHechos: [] };
+  const t = textos(renderImports({ data: d, fondosEstado: F }).arbol).join('\n');
+  assert.match(t, /[Ff]ondos sin despacho/, 'la seccion no aparece: ' + t);
+  assert.ok(t.includes('CMI999'), 'no dice de que operacion es: ' + t);
+  assert.ok(t.includes('95.000'), 'no dice cuanto es: ' + t);
+  // con todo cruzado la seccion no se dibuja (no se ocupa la pantalla sin motivo)
+  const cruzado = { imports: [impOp('CMI999', { id: 'imp_b', clientId: 'cl_boss' })], clients, despachoHechos: [] };
+  assert.ok(!/[Ff]ondos sin despacho/.test(textos(renderImports({ data: cruzado, fondosEstado: F }).arbol).join('\n')));
+});
+
+test('A11: el nombre del fondo se pinta como texto, nunca como HTML', () => {
+  const F = fondos(fondo({ operacion: '<img src=x onerror=alert(1)>', totalBs: 1000 }));
+  const d = { imports: [], clients, despachoHechos: [] };
+  const arbol = renderImports({ data: d, fondosEstado: F }).arbol;
+  assert.ok(textos(arbol).join('\n').includes('<img src=x onerror=alert(1)>'), 'el nombre no se ve');
+  for (const n of nodos(arbol)) {
+    assert.equal(n.props.dangerouslySetInnerHTML, undefined, 'un nodo usa HTML crudo');
+    assert.equal(n.props.innerHTML, undefined, 'un nodo usa innerHTML');
+  }
 });
