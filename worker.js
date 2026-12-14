@@ -450,6 +450,39 @@ async function handleRequest(request, env) {
       return json({ ok: true, type: t, last: log[0] || null });
     }
 
+    // POST /ir-log  ->  una migaja del camino de un destino tocado.
+    // GET  /ir-log?key=  ->  el rastro, el mas nuevo primero.
+    // El celular no tiene consola: sin esto, cuando una notificacion no abre lo
+    // que tiene que abrir, no hay forma de saber en que salto se perdio.
+    if (p === '/ir-log' && request.method === 'POST') {
+      let b = {};
+      try { b = await request.json(); } catch (e) { /* cuerpo roto */ }
+      const k = String(b.syncKey || '');
+      if (!k) return json({ error: 'missing key' }, 400);
+      const lk = 'ir_log:' + k;
+      const log = JSON.parse(await env.LBP_KV.get(lk) || '[]');
+      // La sync key NO entra en la migaja: es la llave del cajon, no un dato.
+      log.unshift({
+        t: new Date().toISOString(),
+        paso: String(b.paso || '').slice(0, 12),
+        ruta: String(b.ruta || '').slice(0, 20),
+        refId: String(b.refId || '').slice(0, 60),
+        clientes: Number(b.clientes) || 0,
+        abre: String(b.abre || '').slice(0, 120),
+        origen: String(b.origen || '').slice(0, 20),
+        v: String(b.v || '').slice(0, 16),
+      });
+      await env.LBP_KV.put(lk, JSON.stringify(log.slice(0, 20)),
+        { expirationTtl: 7 * 24 * 3600 });
+      return json({ ok: true });
+    }
+    if (p === '/ir-log' && request.method === 'GET') {
+      const k = url.searchParams.get('key');
+      if (!k) return json({ error: 'missing key' }, 400);
+      const log = JSON.parse(await env.LBP_KV.get('ir_log:' + k) || '[]');
+      return json({ entries: log.length, log });
+    }
+
     // GET /push-log?key=  ->  ultimos resultados de envio de smart notifs
     if (p === '/push-log' && request.method === 'GET') {
       const k = url.searchParams.get('key');

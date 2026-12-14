@@ -334,6 +334,29 @@ self.addEventListener('message', function(e) {
 });
 
 // ── Handle notification action buttons ─────────────────────────
+// Una migaja al Worker contando por donde paso un destino. Fire-and-forget: si
+// falla, el click sigue su camino igual. Se lee con GET /ir-log?key=.
+function _swMigaja(d) {
+  var mandar = function() {
+    if (!_swWorkerUrl || !_swSyncKey) return;
+    d.syncKey = _swSyncKey;
+    d.v = SHELL_CACHE;
+    try {
+      fetch(_swWorkerUrl + '/ir-log', { method: 'POST', body: JSON.stringify(d) }).catch(function(){});
+    } catch (_e) {}
+  };
+  if (_swWorkerUrl && _swSyncKey) return mandar();
+  // El service worker se muere y renace todo el tiempo: la config vive en cache.
+  caches.open('lbp-config-v1').then(function(c) {
+    return c.match('https://lbp.local/config');
+  }).then(function(r) {
+    return r ? r.json() : null;
+  }).then(function(cfg) {
+    if (cfg) { _swWorkerUrl = cfg.workerUrl; _swSyncKey = cfg.syncKey; }
+    mandar();
+  }).catch(function(){});
+}
+
 self.addEventListener('notificationclick', function(e) {
   e.notification.close();
   // Cancel cloud reminder alarms when user interacts with the notification
@@ -374,13 +397,17 @@ self.addEventListener('notificationclick', function(e) {
   var _ref = _ir ? String(_ir.refId || '').slice(0, 200) : '';
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(cs) {
-      if (cs.length) {
-        if (_ir) { try { cs[0].postMessage({ type: 'LBP_IR', ir: { ruta: _ir.ruta, refId: _ref } }); } catch (_e) {} }
-        return cs[0].focus();
-      }
+      // Con una ventana viva se le avisa por mensaje (no se recarga, no hay URL
+      // que leer); sin ninguna se abre una con el destino en la URL.
       var url = self.registration.scope;
       if (_ir) url += (url.indexOf('?') < 0 ? '?' : '&') + 'ir=' + encodeURIComponent(_ir.ruta)
                       + (_ref ? '&ref=' + encodeURIComponent(_ref) : '');
+      if (_ir) _swMigaja({ paso: 'click', ruta: _ir.ruta, refId: _ref,
+                           clientes: cs.length, abre: cs.length ? '' : url });
+      if (cs.length) {
+        try { cs[0].postMessage({ type: 'LBP_IR', ir: { ruta: _ir.ruta, refId: _ref } }); } catch (_e) {}
+        return cs[0].focus();
+      }
       return self.clients.openWindow(url);
     })
   );

@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.04';
+  window.LBP_VERSION = '6.05';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -5105,6 +5105,16 @@ window._lbpIr = function(ir, origen) {
   var ruta = String(d.ruta || '');
   if (!Object.prototype.hasOwnProperty.call(window._LBP_IR_RUTAS, ruta)) return false;
   var refId = String(d.refId || '');
+  // Que el destino llego hasta aca. Va ANTES de validar la ruta: un destino
+  // rechazado tambien hay que poder verlo. La version viaja porque "el arreglo
+  // no sirve" y "el celular tiene la version vieja" se ven igual desde afuera.
+  try {
+    var _wu = window.LBP_WORKER_URL, _sk = localStorage.getItem('lbp_sync_key');
+    if (_wu && _sk) fetch(_wu + '/ir-log', { method: 'POST', body: JSON.stringify({
+      syncKey: _sk, paso: 'app', ruta: ruta, refId: refId.slice(0, 60),
+      origen: (origen && origen.ruta) ? String(origen.ruta) : '',
+      v: window.LBP_VERSION || '' }) }).catch(function(){});
+  } catch (_e) {}
   // De donde vengo, para la franja de volver. Solo lo manda el chip de un
   // vinculo: la notificacion y la busqueda llaman SIN origen, y ahi no hay a
   // donde volver, asi que cualquier vuelta vieja se apaga. Volver al mismo
