@@ -2758,7 +2758,7 @@ async function sendSmartNotif(env, syncKeys, type, todayStr, tomorrowStr) {
       const subs = JSON.parse(await env.LBP_KV.get(`subs:${syncKey}`) || '[]');
       if (!subs.length) continue;
 
-      let title = '', body = '';
+      let title = '', body = '', ir = null;
 
       if (type === 'briefing') {
         const tasks = (data.tasks || []).filter(t => t.status !== 'DONE');
@@ -2969,6 +2969,7 @@ async function sendSmartNotif(env, syncKeys, type, todayStr, tomorrowStr) {
         const missing = habits.filter(h => !completedIds.has(h.id));
         if (!missing.length) continue;
         title = '\uD83D\uDD04 \u00a1H\u00e1bitos pendientes!';
+        ir = { ruta: 'habits', refId: '' };
         body = missing.length === 1
           ? `Pendiente: "${missing[0].name}"`
           : `${missing.length} h\u00e1bitos sin registrar hoy \u2014 \u00a1no rompas la racha!`;
@@ -2979,11 +2980,13 @@ async function sendSmartNotif(env, syncKeys, type, todayStr, tomorrowStr) {
         const dueMeetings = (data.meetings || []).filter(m => m.date === tomorrowStr);
         const dueGoals = (data.goals || []).filter(g => g.status !== 'DONE' && g.dueDate === tomorrowStr);
         // Build one entry per item \u2014 each gets its own push and sentKey
+        // `ruta`/`id`: sin esto el aviso abria la app y nada mas, aunque sepa
+        // exactamente cual es el item que vence.
         const allDue = [
-          ...dueTasks.map(t => ({ label: t.title, type: 'Tarea' })),
-          ...dueProjects.map(p => ({ label: p.name, type: 'Proyecto' })),
-          ...dueMeetings.map(m => ({ label: m.title, type: 'Reuni\u00f3n' })),
-          ...dueGoals.map(g => ({ label: g.title, type: 'Meta' })),
+          ...dueTasks.map(t => ({ label: t.title, type: 'Tarea', ruta: 'tasks', id: t.id })),
+          ...dueProjects.map(p => ({ label: p.name, type: 'Proyecto', ruta: 'projects', id: p.id })),
+          ...dueMeetings.map(m => ({ label: m.title, type: 'Reuni\u00f3n', ruta: 'meetings', id: m.id })),
+          ...dueGoals.map(g => ({ label: g.title, type: 'Meta', ruta: 'goals', id: g.id })),
         ];
         if (!allDue.length) continue;
         // Send one push per due entry, with unique sentKey per entry
@@ -2995,7 +2998,8 @@ async function sendSmartNotif(env, syncKeys, type, todayStr, tomorrowStr) {
           const eBody = `${entry.type}: "${entry.label}"`;
           for (const sub of subs) {
             try {
-              await sendPush(sub, { title: eTitle, body: eBody, alarmId: `dl_${todayStr}_${entry.label.slice(0,20)}`, vibration: 'long' });
+              await sendPush(sub, { title: eTitle, body: eBody, alarmId: `dl_${todayStr}_${entry.label.slice(0,20)}`, vibration: 'long',
+                ir: _asisIrDe([{ ruta: entry.ruta, refId: entry.id }]) });
             } catch(e) {
               if (e.status === 404 || e.status === 410) {
                 const updated = subs.filter(s => s.endpoint !== sub.endpoint);
@@ -3103,7 +3107,7 @@ async function sendSmartNotif(env, syncKeys, type, todayStr, tomorrowStr) {
       const _fails = [];
       for (const sub of subs) {
         try {
-          await sendPush(sub, { title, body, alarmId: `smart_${type}_${todayStr}`, vibration: 'long' });
+          await sendPush(sub, { title, body, alarmId: `smart_${type}_${todayStr}`, vibration: 'long', ir: ir });
           _ok++;
         } catch(e) {
           _fails.push({ status: e && e.status, msg: String(e && e.message || e).slice(0, 140), ep: (sub.endpoint || '').slice(0, 60) });
@@ -3930,7 +3934,21 @@ function _asisEtiqueta(alarmId) {
   return '';                                      // las alarmas se apilan, y esta bien
 }
 
-async function _asisEnviarPush(env, syncKey, now, titulo, cuerpo, alarmId, pasadaLog) {
+// A donde lleva tocar el aviso del asistente. Con UN solo item va a ese item;
+// con varios no hay UN item al que ir, asi que lleva a la Home y abre la
+// ventana del asistente, que es donde esta la lista entera con el porque de
+// cada uno. La ruta la escribe el modelo: se filtra a letras minusculas aca y
+// la app la vuelve a validar contra su lista de pantallas.
+function _asisIrDe(items) {
+  const xs = Array.isArray(items) ? items : [];
+  if (!xs.length) return null;
+  if (xs.length > 1) return { ruta: 'home', refId: 'asistente' };
+  const ruta = String((xs[0] && xs[0].ruta) || '');
+  if (!/^[a-z]+$/.test(ruta)) return null;
+  return { ruta: ruta, refId: String((xs[0] && xs[0].refId) || '').slice(0, 64) };
+}
+
+async function _asisEnviarPush(env, syncKey, now, titulo, cuerpo, alarmId, pasadaLog, ir) {
   let enviados = 0;
   // El TC se antepone ACA y no en cada llamador a proposito: asi ningun camino de
   // push del asistente puede olvidarlo. Lo que NO se hace es mandar un push
@@ -3951,7 +3969,7 @@ async function _asisEnviarPush(env, syncKey, now, titulo, cuerpo, alarmId, pasad
     for (const sub of subs) {
       try {
         await sendPush(sub, { title: titulo, body: cuerpo,
-          alarmId: alarmId, tag: _asisEtiqueta(alarmId), vibration: 'long' });
+          alarmId: alarmId, tag: _asisEtiqueta(alarmId), vibration: 'long', ir: ir || null });
         enviados++;
       } catch (e) {
         // un device caido no puede tumbar a los demas, pero si queda anotado
@@ -4059,7 +4077,9 @@ async function _prioRecordatorio(env, slot, nowMs) {
   const cuantas = n === 1 ? 'Una prioritaria sigue abierta' : (n + ' prioritarias siguen abiertas');
   const titulo = slot === 'prio1845' ? ('Ultimo llamado: ' + cuantas.toLowerCase()) : cuantas;
   return await _asisEnviarPush(env, syncKey, now, titulo, cuerpo,
-    'prio_' + fecha + '_' + slot, slot);
+    'prio_' + fecha + '_' + slot, slot, _asisIrDe(top.map(function (t) {
+      return { ruta: 'tasks', refId: t.id };
+    })));
 }
 
 async function _asisLineasDuras(env, nowMs) {
@@ -4142,7 +4162,7 @@ async function _asisLineasDurasCorrer(env, now, fecha, horaBo, salida) {
   const cuerpo = top.map(function (x) { return '- ' + x.texto; }).join('\n')
     + (nuevos.length > top.length ? '\n+' + (nuevos.length - top.length) + ' mas en la app' : '');
   await _asisEnviarPush(env, syncKey, now, 'Asistente de LB Planner', cuerpo,
-    'asis_' + fecha + '_duras_' + horaBo, 'lineas_duras');
+    'asis_' + fecha + '_duras_' + horaBo, 'lineas_duras', _asisIrDe(top));
   salida.dichos = nuevos.map(function (x) { return x.id; });
   return salida;
 }
@@ -4442,7 +4462,7 @@ async function correrAsistente(env, pasada, nowMs, forzar) {
     const cuerpo = top.map(function (x) { return '- ' + x.titulo; }).join('\n')
       + (recortados.length > top.length ? '\n+' + (recortados.length - top.length) + ' mas en la app' : '');
     enviados = await _asisEnviarPush(env, syncKey, now, 'Asistente de LB Planner', cuerpo,
-      'asis_' + fecha + '_' + pasada, pasada);
+      'asis_' + fecha + '_' + pasada, pasada, _asisIrDe(top));
     // La MISMA marca que lee _asisLineasDuras, con el mismo formato
     // (asis_dicho:<itemId>:<fecha>:<pasada>). Sin esto las dos superficies se
     // anunciaban por separado: un solo despacho daba cuatro push en un dia, dos

@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.01';
+  window.LBP_VERSION = '6.02';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -5087,7 +5087,7 @@ window._LBP_ASIS_RUTAS = { tasks: 1, projects: 1, meetings: 1, clients: 1, impor
 // nada navega sin estar en esta lista.
 window._LBP_IR_RUTAS = { tasks: 1, goals: 1, projects: 1, journal: 1, routines: 1,
                          habits: 1, meetings: 1, documents: 1, clients: 1, imports: 1,
-                         campaigns: 1, finance: 1, marketing: 1 };
+                         campaigns: 1, finance: 1, marketing: 1, home: 1 };
 // _LBP_IR_ABRE: las que ademas saben ABRIR el item, porque consumen
 // _lbpPendingEdit al montarse. Ese mecanismo ya existia; solo lo usaban los
 // gestos del Home. A las otras se las deja sin _lbpPendingEdit: seria basura
@@ -5120,6 +5120,12 @@ window._lbpIr = function(ir, origen) {
   if (refId && Object.prototype.hasOwnProperty.call(window._LBP_IR_ABRE, ruta)) {
     window._lbpPendingEdit = { type: ruta, id: refId };
   }
+  // 14-dic: el aviso del asistente que cubre VARIOS items no tiene UN item al
+  // que ir, asi que viene como {ruta:'home', refId:'asistente'} y abre la
+  // ventana del asistente, donde esta la lista entera. Se APAGA en cualquier
+  // otro destino: si quedara prendida, la ventana se abriria sola la proxima
+  // vez que se pase por la Home.
+  window._lbpAbrirAsistente = (ruta === 'home' && refId === 'asistente');
   window._lbpIrPendiente = { ruta: ruta, refId: refId };
   // La app ya puede estar montada (notificacion tocada con la app abierta) o
   // montarse recien ahora (abierta desde cero): el evento cubre el primer caso y
@@ -7180,6 +7186,21 @@ var HomeScreen = function HomeScreen(_ref14) {
   // Que avisos agrupados estan desplegados en la ventana del asistente: {idItem:true}.
   var _asEx1=useState({}),_asEx2=_slicedToArray(_asEx1,2),asisExp=_asEx2[0],setAsisExp=_asEx2[1];
   var _asisExpandir=function(id){setAsisExp(function(p){var n=Object.assign({},p);if(n[id])delete n[id];else n[id]=true;return n;});};
+  // El aviso agrupado del asistente trae {ruta:'home', refId:'asistente'}: el
+  // router navega a la Home y esta ventana es el destino de verdad, porque
+  // tiene la lista entera con el porque de cada item. Se escucha el evento
+  // (app ya abierta) Y se mira al montar (app abierta desde cero por la
+  // notificacion), igual que el consumidor del router.
+  useEffect(function(){
+    var abrir=function(){
+      if(!window._lbpAbrirAsistente) return;
+      window._lbpAbrirAsistente=false;
+      setAlertasTodas(true);
+    };
+    window.addEventListener('lbp_ir',abrir);
+    abrir();
+    return function(){window.removeEventListener('lbp_ir',abrir);};
+  },[]);
   // Que senales quedaron DESTILDADAS dentro de cada aviso agrupado:
   // {idAviso:{idSenal:true}}. Vive solo mientras la ventana esta abierta; al
   // aplicar, las destildadas se graban como 'no' en asisDecididos y ahi si
