@@ -470,6 +470,7 @@ async function handleRequest(request, env) {
         clientes: Number(b.clientes) || 0,
         abre: String(b.abre || '').slice(0, 120),
         origen: String(b.origen || '').slice(0, 20),
+        de: String(b.de || '').slice(0, 10),
         v: String(b.v || '').slice(0, 16),
       });
       await env.LBP_KV.put(lk, JSON.stringify(log.slice(0, 20)),

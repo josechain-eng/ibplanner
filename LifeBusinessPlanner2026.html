@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.06';
+  window.LBP_VERSION = '6.07';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -5100,7 +5100,7 @@ window._LBP_IR_RUTAS = { tasks: 1, goals: 1, projects: 1, journal: 1, routines: 
 window._LBP_IR_ABRE = { tasks: 1, goals: 1, projects: 1, journal: 1, routines: 1,
                         habits: 1, meetings: 1, documents: 1,
                         campaigns: 1, imports: 1, clients: 1, finance: 1 };
-window._lbpIr = function(ir, origen) {
+window._lbpIr = function(ir, origen, puerta) {
   var d = ir || {};
   var ruta = String(d.ruta || '');
   if (!Object.prototype.hasOwnProperty.call(window._LBP_IR_RUTAS, ruta)) return false;
@@ -5108,11 +5108,13 @@ window._lbpIr = function(ir, origen) {
   // Que el destino llego hasta aca. Va ANTES de validar la ruta: un destino
   // rechazado tambien hay que poder verlo. La version viaja porque "el arreglo
   // no sirve" y "el celular tiene la version vieja" se ven igual desde afuera.
+  var _delCajon = (puerta === 'cajon');
   try {
     var _wu = window.LBP_WORKER_URL, _sk = localStorage.getItem('lbp_sync_key');
     if (_wu && _sk) fetch(_wu + '/ir-log', { method: 'POST', body: JSON.stringify({
       syncKey: _sk, paso: 'app', ruta: ruta, refId: refId.slice(0, 60),
       origen: (origen && origen.ruta) ? String(origen.ruta) : '',
+      de: String(puerta || ''),
       v: window.LBP_VERSION || '' }) }).catch(function(){});
   } catch (_e) {}
   // De donde vengo, para la franja de volver. Solo lo manda el chip de un
@@ -5136,12 +5138,43 @@ window._lbpIr = function(ir, origen) {
   // otro destino: si quedara prendida, la ventana se abriria sola la proxima
   // vez que se pase por la Home.
   window._lbpAbrirAsistente = (ruta === 'home' && refId === 'asistente');
+  // El destino tambien al cajon: un relanzamiento del PWA vuelve al start_url
+  // SIN la query, y hasta aca el destino solo vivia en la URL y en variables de
+  // window, que una recarga se lleva enteras. 20 segundos: lo que dura un
+  // relanzamiento, no una apertura cualquiera. No se re-guarda lo que vino del
+  // cajon, o reviviria en cada recarga.
+  if (!_delCajon) {
+    try {
+      localStorage.setItem('lbp_ir_pendiente',
+        JSON.stringify({ ruta: ruta, refId: refId, t: Date.now() }));
+    } catch (_e) {}
+  }
   window._lbpIrPendiente = { ruta: ruta, refId: refId };
   // La app ya puede estar montada (notificacion tocada con la app abierta) o
   // montarse recien ahora (abierta desde cero): el evento cubre el primer caso y
   // _lbpIrPendiente el segundo, que lo lee el efecto al montar.
   window.dispatchEvent(new Event('lbp_ir'));
   return true;
+};
+
+// De donde sale el destino al arrancar: de la URL, y si no esta ahi, del cajon.
+// Separado y puro para poder probarlo: es la pieza que decide si una
+// notificacion tocada abre su item o deja la app en el Dashboard.
+window._lbpDestinoAlArrancar = function(search, store, ahora) {
+  var qs = new URLSearchParams(search || '');
+  if (qs.get('ir')) {
+    return { ruta: qs.get('ir'), refId: qs.get('ref') || '', de: 'url' };
+  }
+  var crudo = null;
+  try { crudo = store.getItem('lbp_ir_pendiente'); } catch (_e) { return null; }
+  if (!crudo) return null;
+  // Se consume SIEMPRE, aunque este vencido o roto: un destino que sobrevive a
+  // su lectura abre ventanas solo, que es peor que no abrir ninguna.
+  try { store.removeItem('lbp_ir_pendiente'); } catch (_e) {}
+  var d = null;
+  try { d = JSON.parse(crudo); } catch (_e) { return null; }
+  if (!d || !d.ruta || !(ahora - Number(d.t) < 20000)) return null;
+  return { ruta: String(d.ruta), refId: String(d.refId || ''), de: 'cajon' };
 };
 
 // ── Vinculos: un chip dentro del texto que lleva al item ──────────────────
@@ -5285,19 +5318,22 @@ window._lbpPintarVinculos = function(html, indice) {
 // (a) La app se abrio DESDE la notificacion: el destino viene en la URL. Se
 //     limpia de la barra para que un refresco no vuelva a saltar al mismo item.
 try {
-  var _lbpQS = new URLSearchParams(location.search);
-  if (_lbpQS.get('ir')) {
-    window._lbpIr({ ruta: _lbpQS.get('ir'), refId: _lbpQS.get('ref') || '' });
-    _lbpQS.delete('ir'); _lbpQS.delete('ref');
-    history.replaceState(history.state, '',
-      location.pathname + (_lbpQS.toString() ? '?' + _lbpQS.toString() : '') + location.hash);
+  var _dest = window._lbpDestinoAlArrancar(location.search, localStorage, Date.now());
+  if (_dest) {
+    window._lbpIr({ ruta: _dest.ruta, refId: _dest.refId }, null, _dest.de);
+    if (_dest.de === 'url') {
+      var _lbpQS = new URLSearchParams(location.search);
+      _lbpQS.delete('ir'); _lbpQS.delete('ref');
+      history.replaceState(history.state, '',
+        location.pathname + (_lbpQS.toString() ? '?' + _lbpQS.toString() : '') + location.hash);
+    }
   }
 } catch (_e) {}
 // (b) La app ya estaba abierta: enfocar no alcanza, el service worker avisa.
 if (navigator.serviceWorker) {
   navigator.serviceWorker.addEventListener('message', function(e) {
     var d = e.data || {};
-    if (d.type === 'LBP_IR' && window._lbpIr) window._lbpIr(d.ir);
+    if (d.type === 'LBP_IR' && window._lbpIr) window._lbpIr(d.ir, null, 'msg');
   });
 }
 window._lbpAsisDestino = function(item, data) {

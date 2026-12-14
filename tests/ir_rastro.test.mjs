@@ -109,8 +109,10 @@ function cargarSW(opts) {
     const esperas = [];
     const e = { waitUntil: (p) => esperas.push(p), notification: { data: data, close: () => {} } };
     for (const f of (listeners.notificationclick || [])) await f(e);
+    // Sin respiro a proposito: si la migaja no esta dentro de waitUntil, el
+    // navegador puede matar el fetch al terminar el evento y el rastro se
+    // pierde justo cuando mas hace falta.
     await Promise.all(esperas);
-    await new Promise(r => setTimeout(r, 0));
   };
   return { clic, abiertas, mensajes, llamadas };
 }
@@ -239,4 +241,124 @@ test('una marca ilegible no silencia el aviso', async () => {
   const sw = cargarSWPush({ [MARCA(AVISO.alarmId)]: 'vaya uno a saber' });
   await sw.push(AVISO);
   assert.equal(sw.mostradas.length, 1, 'ante la duda el aviso SALE; callarlo es el peor error');
+});
+
+
+// ── 5. El destino tiene que sobrevivir a una recarga ──────────────────────
+// 14-dic-2026. El rastro del celular mostro UNA sola migaja (paso=app,
+// ruta=home, ref=asistente, v=6.06): el destino SI llego a la app. Y despues la
+// app quedo en el Dashboard sin un segundo destino. O sea que la ventana se
+// abrio y algo recargo la pagina encima.
+//
+// El sospechoso es el relanzamiento del PWA: Android lo vuelve a abrir en su
+// `start_url`, que es el HTML pelado, SIN la query. El destino solo vivia en
+// dos lugares que una recarga borra --la URL y una variable de window-- asi que
+// se perdia entero. Ahora tambien queda en el cajon (localStorage) por 20
+// segundos: lo que dura un relanzamiento, no una apertura cualquiera.
+const ARRANQUE = (() => {
+  const m = HTML.match(/window\._lbpDestinoAlArrancar\s*=\s*function[\s\S]*?\n\};/);
+  return m ? m[0] : null;
+})();
+
+function arrancar(search, guardado, ahora) {
+  assert.ok(ARRANQUE, 'no existe window._lbpDestinoAlArrancar');
+  const store = {
+    _v: guardado === undefined ? null : guardado,
+    getItem: () => store._v,
+    removeItem: () => { store._v = null; },
+    setItem: (k, v) => { store._v = v; },
+  };
+  const win = {};
+  new Function('window', 'URLSearchParams', ARRANQUE)(win, URLSearchParams);
+  return { d: win._lbpDestinoAlArrancar(search, store, ahora), store };
+}
+
+test('el destino de la URL manda', () => {
+  const r = arrancar('?ir=home&ref=asistente', null, Date.now());
+  assert.equal(r.d.ruta, 'home');
+  assert.equal(r.d.refId, 'asistente');
+  assert.equal(r.d.de, 'url');
+});
+
+test('sin query, un destino guardado hace un rato se usa', () => {
+  const t = Date.now();
+  const r = arrancar('', JSON.stringify({ ruta: 'home', refId: 'asistente', t: t - 1500 }), t);
+  assert.ok(r.d, 'la recarga perdio el destino: la app queda en el Dashboard');
+  assert.equal(r.d.ruta, 'home');
+  assert.equal(r.d.de, 'cajon');
+  assert.equal(r.store._v, null, 'el destino tiene que consumirse: si no, revive solo');
+});
+
+test('un destino viejo NO revive', () => {
+  const t = Date.now();
+  const r = arrancar('', JSON.stringify({ ruta: 'home', refId: 'asistente', t: t - 90000 }), t);
+  assert.equal(r.d, null, 'una apertura cualquiera abriria la ventana sola');
+  assert.equal(r.store._v, null, 'y ademas hay que limpiar lo viejo');
+});
+
+test('sin nada guardado no pasa nada', () => {
+  assert.equal(arrancar('', null, Date.now()).d, null);
+});
+
+test('un destino ilegible no rompe el arranque', () => {
+  assert.equal(arrancar('', '{roto', Date.now()).d, null);
+});
+
+test('_lbpIr deja el destino en el cajon, salvo que venga de ahi', () => {
+  const m = HTML.match(/window\._lbpIr\s*=\s*function[\s\S]*?\n\};/);
+  assert.ok(m, 'no encontre _lbpIr');
+  assert.ok(/lbp_ir_pendiente/.test(m[0]),
+    'el destino no se guarda: una recarga lo borra y la app abre en el Dashboard');
+  assert.ok(/_delCajon/.test(m[0]),
+    'sin esa marca el destino se re-guarda al consumirlo y puede revivir en la proxima recarga');
+});
+
+test('la migaja de la app dice por que puerta entro', () => {
+  const m = HTML.match(/window\._lbpIr\s*=\s*function[\s\S]*?\n\};/);
+  assert.ok(/de\s*:/.test(m[0]),
+    'sin la puerta (url / cajon / mensaje) el rastro no distingue una recarga de un destino nuevo');
+});
+
+
+// Correr _lbpIr de verdad. El grep de mas arriba mira que el codigo este, no que
+// haga algo: con `if (false)` alrededor seguiria pasando. Esta lo ejecuta.
+function correrLbpIr(ir, puerta, guardado) {
+  const src = HTML.match(/window\._lbpIr\s*=\s*function[\s\S]*?\n\};/)[0];
+  const store = {
+    _v: guardado === undefined ? null : guardado,
+    getItem: (k) => (k === 'lbp_ir_pendiente' ? store._v : null),
+    setItem: (k, v) => { if (k === 'lbp_ir_pendiente') store._v = v; },
+    removeItem: () => { store._v = null; },
+  };
+  const win = {
+    _LBP_IR_RUTAS: { home: 1, tasks: 1 }, _LBP_IR_ABRE: { tasks: 1 },
+    LBP_WORKER_URL: '', LBP_VERSION: '9.9', dispatchEvent: () => {},
+  };
+  new Function('window', 'localStorage', 'Event', 'fetch', src)(
+    win, store, class { constructor() {} }, async () => new Response('{}'));
+  const ok = win._lbpIr(ir, null, puerta);
+  return { ok, win, store };
+}
+
+test('un destino de la URL queda guardado para sobrevivir la recarga', () => {
+  const r = correrLbpIr({ ruta: 'home', refId: 'asistente' }, 'url');
+  assert.equal(r.ok, true);
+  assert.ok(r.store._v, 'no se guardo nada: la recarga se lleva el destino');
+  const g = JSON.parse(r.store._v);
+  assert.equal(g.ruta, 'home');
+  assert.equal(g.refId, 'asistente');
+  assert.ok(Date.now() - g.t < 5000, 'sin hora no se puede saber si esta vencido');
+});
+
+test('un destino que VINO del cajon no se vuelve a guardar', () => {
+  const r = correrLbpIr({ ruta: 'home', refId: 'asistente' }, 'cajon');
+  assert.equal(r.ok, true);
+  assert.equal(r.store._v, null,
+    're-guardarlo lo haria revivir en la proxima recarga, abriendo la ventana sola');
+});
+
+test('una ruta que no existe no ensucia el cajon', () => {
+  const r = correrLbpIr({ ruta: 'no-existe', refId: 'x' }, 'url');
+  assert.equal(r.ok, false);
+  assert.equal(r.store._v, null);
 });

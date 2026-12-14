@@ -266,9 +266,11 @@ test('las puertas de entrada corren DESPUES de que _lbpIr existe', () => {
   // anterior, window._lbpIr era undefined y el try/catch se tragaba el error.
   // La app abria en el Dashboard como si no hubiera pasado nada.
   const def = HTML.indexOf('window._lbpIr = function');
-  const url = HTML.indexOf("_lbpQS.get('ir')");
+  const url = HTML.indexOf('_lbpDestinoAlArrancar(location.search');
   const msg = HTML.indexOf("d.type === 'LBP_IR'");
-  assert.ok(def > 0 && url > 0 && msg > 0);
+  const arr = HTML.indexOf('window._lbpDestinoAlArrancar = function');
+  assert.ok(def > 0 && url > 0 && msg > 0 && arr > 0);
+  assert.ok(url > arr, 'se busca el destino antes de que exista quien lo busca');
   assert.ok(url > def, 'la lectura de ?ir= corre antes de que _lbpIr exista');
   assert.ok(msg > def, 'el listener del service worker se registra antes de que _lbpIr exista');
 });
