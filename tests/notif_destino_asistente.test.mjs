@@ -236,3 +236,33 @@ test('la Home consume la bandera y la apaga', () => {
   assert.ok(/_lbpAbrirAsistente\s*=\s*false/.test(home), 'la Home no apaga la bandera que consume');
   assert.ok(home.includes("addEventListener('lbp_ir'"), 'la Home no escucha el aviso con la app ya abierta');
 });
+
+// ── 5. Ids largos: las reuniones que entran del calendario ─────────────────
+// Medido en los datos reales el 14-dic-2026: 11 de 57 reuniones tienen un id de
+// mas de 64 caracteres (el mas largo, 120), porque las de Google Calendar usan
+// 'gcal_' + el id del evento + la fecha. Cortarlo deja un id que no resuelve
+// ninguna reunion: la app navega a la pantalla y no abre nada.
+
+const ID_GCAL = 'gcal_6kqj4or668ojebb5ccojcb9k6pi38bb1c5im8b9i6lh30p9oc4rm6d9kco20261215';
+
+test('"Vence manana" de una reunion del calendario manda el id entero', async () => {
+  assert.ok(ID_GCAL.length > 64, 'el id de la prueba no es largo: no mide nada');
+  const kv = mundo({ meetings: [{ id: ID_GCAL, title: 'Aniversario', date: '2026-11-25' }] });
+  const r = await correr(kv, VENCE, []);
+  assert.equal(r.push.length, 1, 'no salio el push');
+  const p = await descifrar(r.push[0].body, SUB);
+  assert.deepEqual(p.ir, { ruta: 'meetings', refId: ID_GCAL },
+    'el id llego cortado: la notificacion no va a poder abrir la reunion');
+});
+
+test('el aviso del asistente tampoco corta un id largo', async () => {
+  // Dos topes en el camino: el del eco del modelo y el del destino. Un id de
+  // 120 los cruza los dos.
+  const largo = 'gcal_' + 'b'.repeat(107) + '20261125';
+  assert.equal(largo.length, 120);
+  const kv = mundo({ meetings: [] });
+  const r = await correr(kv, ASIS, [JSON_OK([aviso('a1', 'meetings', largo)])]);
+  const p = await descifrar(r.push[0].body, SUB);
+  assert.deepEqual(p.ir, { ruta: 'meetings', refId: largo },
+    'el asistente corta el id de una reunion del calendario');
+});

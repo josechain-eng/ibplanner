@@ -272,3 +272,29 @@ test('las puertas de entrada corren DESPUES de que _lbpIr existe', () => {
   assert.ok(url > def, 'la lectura de ?ir= corre antes de que _lbpIr exista');
   assert.ok(msg > def, 'el listener del service worker se registra antes de que _lbpIr exista');
 });
+
+// ── 4. Ids largos: las reuniones del calendario ────────────────────────────
+// 14-dic-2026: medido en los datos reales de Pepe, 11 de sus 57 reuniones
+// tienen un id de MAS de 64 caracteres (el mas largo, 120). Son las que entran
+// solas desde Google Calendar: su id es 'gcal_' + el id del evento + la fecha.
+// El tope de 64 de la v5.79 las cortaba, asi que la notificacion de una reunion
+// del calendario llevaba a la pantalla pero NO abria la reunion.
+
+const ID_GCAL = 'gcal_6kqj4or668ojebb5ccojcb9k6pi38bb1c5im8b9i6lh30p9oc4rm6d9kco20261215';
+
+test('el id de una reunion del calendario llega entero, no cortado a 64', async () => {
+  assert.ok(ID_GCAL.length > 64, 'el id de la prueba no es largo: no mide nada');
+  const sw = cargarSW({ clientes: [{}] });
+  await sw.disparar('notificationclick', clic({ ruta: 'meetings', refId: ID_GCAL }));
+  const m = sw.mensajes.filter((x) => x && x.type === 'LBP_IR')[0];
+  assert.equal(m && m.ir.refId, ID_GCAL,
+    'el id llego cortado: la app navega a Reuniones pero no abre la reunion');
+});
+
+test('con la app cerrada, el id largo tampoco se corta en la URL', async () => {
+  const sw = cargarSW({ clientes: [] });
+  await sw.disparar('notificationclick', clic({ ruta: 'meetings', refId: ID_GCAL }));
+  assert.equal(sw.abiertas.length, 1);
+  assert.ok(sw.abiertas[0].includes('ref=' + encodeURIComponent(ID_GCAL)),
+    'la URL lleva un id cortado: ' + sw.abiertas[0]);
+});

@@ -3939,13 +3939,18 @@ function _asisEtiqueta(alarmId) {
 // ventana del asistente, que es donde esta la lista entera con el porque de
 // cada uno. La ruta la escribe el modelo: se filtra a letras minusculas aca y
 // la app la vuelve a validar contra su lista de pantallas.
+// 200 y no 64: 11 de las 57 reuniones de Pepe vienen de Google Calendar, con
+// id 'gcal_' + evento + fecha, y la mas larga mide 120. El tope de la v5.79 las
+// cortaba y la notificacion abria la pantalla sin abrir la reunion.
+const ID_MAX = 200;
+
 function _asisIrDe(items) {
   const xs = Array.isArray(items) ? items : [];
   if (!xs.length) return null;
   if (xs.length > 1) return { ruta: 'home', refId: 'asistente' };
   const ruta = String((xs[0] && xs[0].ruta) || '');
   if (!/^[a-z]+$/.test(ruta)) return null;
-  return { ruta: ruta, refId: String((xs[0] && xs[0].refId) || '').slice(0, 64) };
+  return { ruta: ruta, refId: String((xs[0] && xs[0].refId) || '').slice(0, ID_MAX) };
 }
 
 async function _asisEnviarPush(env, syncKey, now, titulo, cuerpo, alarmId, pasadaLog, ir) {
@@ -4434,7 +4439,7 @@ async function correrAsistente(env, pasada, nowMs, forzar) {
         porque: String(x.porque).trim().slice(0, 240),
         accion: String(x.accion || '').trim().slice(0, 160),
         ruta: ASIS_RUTAS.indexOf(String(x.ruta)) >= 0 ? String(x.ruta) : '',
-        refId: String(x.refId || '').trim().slice(0, 80),
+        refId: String(x.refId || '').trim().slice(0, ID_MAX),
         // Las senales que ESTE item resume. Se marcan junto con el item, asi el
         // chequeo horario no las vuelve a nombrar de a una.
         cubre: (Array.isArray(x.cubre) ? x.cubre : []).map(String)

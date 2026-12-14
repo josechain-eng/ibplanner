@@ -369,7 +369,9 @@ self.addEventListener('notificationclick', function(e) {
   // navegue, porque no se vuelve a cargar y no hay URL que leer.
   var _d = e.notification.data || {};
   var _ir = _d.ir && /^[a-z]+$/.test(String(_d.ir.ruta || '')) ? _d.ir : null;
-  var _ref = _ir ? String(_ir.refId || '').slice(0, 64) : '';
+  // 200: las reuniones de Google Calendar tienen ids de hasta 120 y el tope
+  // de 64 de la v5.79 las cortaba, asi que no abrian la reunion.
+  var _ref = _ir ? String(_ir.refId || '').slice(0, 200) : '';
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(cs) {
       if (cs.length) {
