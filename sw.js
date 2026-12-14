@@ -153,13 +153,24 @@ self.addEventListener('push', function(e) {
         var broadcast = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(cs) {
           cs.forEach(function(c) { c.postMessage({ type: 'ALARM_FIRED', alarmId: alarmId }); });
         });
-        if (hit) {
-          // Page already showed it — just notify clients, skip OS notification
-          return broadcast;
-        }
-        return broadcast
-          .then(function() { return cache.put(firedUrl, new Response(String(Date.now()))); })
-          .then(function() { return showAlarm(data.title || 'Reminder', data.body || '', tag, data.vibration || 'long', data.ir, agrupa); });
+        // La marca es un guardia de CARRERA, no un candado para siempre: check()
+        // muestra el aviso desde la pagina y el push de la nube llega ~30 s
+        // despues. Sin caducidad, el asistente --que reusa el mismo alarmId
+        // `asis_<fecha>_<pasada>` toda la pasada-- queda MUDO despues del
+        // primero, mientras el worker registra "enviado, 0 fallos". Medido el
+        // 14-dic-2026: 4 envios aceptados, 0 notificaciones en el celular.
+        // Ante una marca ilegible el aviso SALE: callarlo de mas es peor que
+        // sonar de mas.
+        return (hit ? hit.text() : Promise.resolve('')).then(function(cuando) {
+          var _ms = Number(cuando);
+          if (cuando && (Date.now() - _ms) < 10 * 60000) {
+            // La pagina acaba de mostrarlo — avisar a los clientes y nada mas
+            return broadcast;
+          }
+          return broadcast
+            .then(function() { return cache.put(firedUrl, new Response(String(Date.now()))); })
+            .then(function() { return showAlarm(data.title || 'Reminder', data.body || '', tag, data.vibration || 'long', data.ir, agrupa); });
+        });
       });
     }).catch(function() {
       // Cache unavailable — fall back to always showing

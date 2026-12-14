@@ -162,3 +162,81 @@ test('la app anota que el destino le llego', () => {
   assert.ok(/LBP_VERSION/.test(m[0]),
     'sin la version no se distingue "el arreglo no sirve" de "el celular tiene la version vieja"');
 });
+
+// ── 4. La marca de "ya mostrado" es un guardia de carrera, no un candado ───
+// 14-dic-2026, la causa de fondo de "no me llego nada".
+//
+// El service worker guarda en cache cada alarmId que mostro, para que un aviso
+// no suene dos veces: check() lo muestra desde la pagina y el push de la nube
+// llega ~30 s despues. Pero la marca NO caducaba. El asistente usa el MISMO
+// alarmId todo el dia (`asis_<fecha>_<pasada>`), asi que el primer aviso de la
+// maniana se mostraba y TODOS los siguientes de esa pasada se tiraban en
+// silencio. El worker registraba "enviadas 4, fallos 0" y en el celular no
+// aparecia nada: el fallo silencioso con cara de sano, otra vez.
+//
+// Medido: 4 envios del asistente el 14-dic (12:20, 14:22, 14:39 y 15:04 UTC),
+// los 4 aceptados por el push service; en el panel del celular, ninguno.
+function cargarSWPush(marcas) {
+  const mostradas = [];
+  const cache = new Map(Object.entries(marcas || {}));
+  const listeners = {};
+  const self = {
+    addEventListener: (t, f) => { (listeners[t] = listeners[t] || []).push(f); },
+    registration: { scope: 'https://app.test/', getNotifications: async () => [],
+      showNotification: async (titulo, op) => { mostradas.push({ titulo, op }); } },
+    clients: { matchAll: async () => [], openWindow: async () => null, claim: async () => {} },
+    skipWaiting: () => {}, location: { href: 'https://app.test/sw.js' },
+  };
+  const caches = {
+    open: async (n) => ({
+      keys: async () => [], add: async () => {}, addAll: async () => {}, delete: async () => true,
+      put: async (r, resp) => { cache.set(String(r.url || r), await resp.text()); },
+      match: async (r) => {
+        const k = String(r && r.url || r);
+        return cache.has(k) ? new Response(cache.get(k)) : null;
+      },
+    }),
+    keys: async () => [], match: async () => null, delete: async () => true,
+  };
+  new Function('self', 'caches', 'fetch', 'Request', 'Response', 'clients', SW)(
+    self, caches, async () => new Response('{}'), Request, Response, self.clients);
+  const push = async (payload) => {
+    const esperas = [];
+    const e = { waitUntil: (p) => esperas.push(p), data: { json: () => payload } };
+    for (const f of (listeners.push || [])) await f(e);
+    await Promise.all(esperas);
+  };
+  return { push, mostradas };
+}
+const MARCA = (id) => 'https://lbp.local/fired/' + encodeURIComponent(id);
+const AVISO = { title: 'Asistente', body: 'dos urgentes', alarmId: 'asis_2026-12-14_manana',
+                tag: 'asistente', ir: { ruta: 'home', refId: 'asistente' } };
+
+test('el aviso no suena dos veces si la pagina acaba de mostrarlo', async () => {
+  const sw = cargarSWPush({ [MARCA(AVISO.alarmId)]: String(Date.now() - 20000) });
+  await sw.push(AVISO);
+  assert.equal(sw.mostradas.length, 0, 'sono dos veces el mismo aviso');
+});
+
+test('un aviso nuevo con el mismo id SI se muestra', async () => {
+  // El asistente reusa el alarmId toda la pasada. Si la marca no caduca, el
+  // segundo aviso del dia es invisible aunque el worker diga "enviado".
+  const sw = cargarSWPush({ [MARCA(AVISO.alarmId)]: String(Date.now() - 40 * 60000) });
+  await sw.push(AVISO);
+  assert.equal(sw.mostradas.length, 1,
+    'el aviso se tiro en silencio: el worker dice "enviado" y en el celular no aparece nada');
+});
+
+test('sin marca previa se muestra, y queda marcado', async () => {
+  const sw = cargarSWPush({});
+  await sw.push(AVISO);
+  assert.equal(sw.mostradas.length, 1);
+  await sw.push(AVISO);
+  assert.equal(sw.mostradas.length, 1, 'el guardia de carrera dejo de guardar');
+});
+
+test('una marca ilegible no silencia el aviso', async () => {
+  const sw = cargarSWPush({ [MARCA(AVISO.alarmId)]: 'vaya uno a saber' });
+  await sw.push(AVISO);
+  assert.equal(sw.mostradas.length, 1, 'ante la duda el aviso SALE; callarlo es el peor error');
+});
