@@ -298,3 +298,49 @@ test('con la app cerrada, el id largo tampoco se corta en la URL', async () => {
   assert.ok(sw.abiertas[0].includes('ref=' + encodeURIComponent(ID_GCAL)),
     'la URL lleva un id cortado: ' + sw.abiertas[0]);
 });
+
+// ── 5. El salto de index.html no puede perder el destino ───────────────────
+// 14-dic-2026, la causa de fondo. Con la app CERRADA el service worker abre
+// `self.registration.scope`, que es .../ibplanner/ , no el HTML. Esa raiz sirve
+// index.html, un redirector a ./LifeBusinessPlanner2026.html. Si el salto no
+// arrastra la query, el ?ir=&ref= que el service worker acaba de poner se tira
+// a la basura y la app arranca en el Dashboard sin destino.
+//
+// O sea: el deep-link NUNCA funciono con la app cerrada, desde la v5.79. Es el
+// "me abre la app y nada mas" que Pepe viene reportando.
+
+const INDEX = fs.readFileSync(path.join(RAIZ, 'index.html'), 'utf8');
+
+// Corre el redirector con una URL de entrada y devuelve a donde salta.
+function saltar(search) {
+  let destino = null;
+  const win = { location: {
+    search: search, hash: '',
+    replace: (u) => { destino = u; },
+    href: 'https://x.test/ibplanner/' + search,
+  } };
+  const m = INDEX.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(m, 'index.html ya no tiene el salto por script');
+  new Function('window', 'location', m[1])(win, win.location);
+  return destino;
+}
+
+test('el salto de index.html conserva el destino de la notificacion', () => {
+  const d = saltar('?ir=home&ref=asistente');
+  assert.ok(d, 'el redirector no salto a ningun lado');
+  assert.ok(d.includes('ir=home') && d.includes('ref=asistente'),
+    'el salto tira el destino: la app abre en el Dashboard. Salto a: ' + d);
+});
+
+test('sin destino, el salto sigue siendo el de siempre', () => {
+  assert.equal(saltar(''), './LifeBusinessPlanner2026.html');
+});
+
+test('ningun meta refresh instantaneo le gana la carrera al script', () => {
+  // Un <meta http-equiv="refresh" content="0;..."> navega SIN la query y puede
+  // dispararse antes que el script. Aunque el script este bien, el destino se
+  // pierde igual.
+  const meta = INDEX.match(/http-equiv=["']refresh["'][^>]*content=["']\s*(\d+)/i);
+  if (meta) assert.ok(Number(meta[1]) >= 1,
+    'el meta refresh es instantaneo (content="' + meta[1] + '") y puede saltar sin la query');
+});

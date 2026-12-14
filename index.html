@@ -2,10 +2,20 @@
 <html>
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="refresh" content="0; url=./LifeBusinessPlanner2026.html" />
   <title>LB Planner</title>
+  <!-- El meta va con 1 segundo, no 0: es el respaldo para un navegador sin JS,
+       y navega SIN la query. Instantaneo le ganaba la carrera al script de
+       abajo y se llevaba puesto el destino de la notificacion. -->
+  <meta http-equiv="refresh" content="1; url=./LifeBusinessPlanner2026.html" />
 </head>
 <body>
-  <script>window.location.replace('./LifeBusinessPlanner2026.html');</script>
+  <script>
+  // El service worker abre el SCOPE (.../ibplanner/), no el HTML, asi que el
+  // ?ir=&ref= de la notificacion llega aca y tiene que seguir viaje. Sin esto
+  // el deep-link no funciona nunca con la app cerrada: la app arranca en el
+  // Dashboard y parece que la notificacion "solo abre la app".
+  window.location.replace('./LifeBusinessPlanner2026.html'
+    + (window.location.search || '') + (window.location.hash || ''));
+  </script>
 </body>
 </html>
