@@ -132,8 +132,8 @@ El worker ya lee los hilos, los manda a Claude en tandas, cachea la corrida del
 día en KV y recuerda decisiones. Se le agrega a esa **misma llamada** una segunda
 lista de salida: `reuniones`.
 
-- `GET /task-proposals` pasa a devolver `{propuestas, tareas, reuniones}`.
-  **`propuestas` se mantiene como alias una versión**: la app viva lee ese
+- `GET /task-proposals` pasa a devolver `{propuestas, reuniones}`: **el nombre
+  `propuestas` no se toca**: la app viva lee ese
   nombre, el shell se sirve stale-while-revalidate y el caché guarda la forma
   vieja hasta 48 h. Sin el alias, la tarjeta de tareas queda vacía en silencio
   al menos una carga.
