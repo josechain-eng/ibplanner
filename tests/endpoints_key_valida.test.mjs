@@ -1,5 +1,6 @@
 // /email-actions, /campaign-actions y /task-proposals solo contestan a una sync key real
-// (existe data:<key>). Una key inventada o el prefijo "lbp_" devuelven la forma
+// (esta en el registro de claves, o en su defecto existe data:<key>). Una key
+// inventada o el prefijo "lbp_" devuelven la forma
 // vacia de CADA endpoint y no gastan ni una llamada entre Workers ni al modelo.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,7 +73,10 @@ for (const [ruta, forma] of CASOS) {
         forma(b);
         assert.deepEqual(env.llamadas, []);
         assert.deepEqual(salidas, []);
-        assert.deepEqual(env.gets, []);
+        // Rechazar no puede tocar NADA guardado. La unica lectura permitida es el
+        // registro de claves, que es como se valida desde el hallazgo 7.
+        assert.deepEqual(env.gets.filter(k => k !== 'synckeys_registry'), [],
+          'un rechazo leyo algo que no era el registro: ' + env.gets.join(', '));
       });
     });
   }

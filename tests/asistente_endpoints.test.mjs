@@ -24,11 +24,14 @@ function kvConLista(entradas, o) {
   const kv = kvFalso(entradas);
   const gets = [], lists = [], puts = [];
   const get0 = kv.get, put0 = kv.put;
-  kv.get = async (k) => { gets.push(k); return get0(k); };
+  // kvFalla simula el KV CAIDO entero. Antes rompia solo list(), que era lo unico
+  // que miraba _syncKeyValida; desde el hallazgo 7 valida leyendo el registro, asi
+  // que romper solo list ya no prueba nada. Auditoria 16-dic-2026.
+  kv.get = async (k) => { gets.push(k); if (op.kvFalla) throw new Error('kv caido'); return get0(k); };
   kv.put = async (k, v, opts) => { puts.push(k); return put0(k, v, opts); };
   kv.list = async (opts) => {
     lists.push(opts);
-    if (op.listaFalla) throw new Error('kv caido');
+    if (op.kvFalla || op.listaFalla) throw new Error('kv caido');
     const pre = (opts && opts.prefix) || '';
     return { keys: [...kv._map.keys()].filter(n => n.indexOf(pre) === 0).map(n => ({ name: n })), list_complete: true };
   };
@@ -88,7 +91,7 @@ test('GET /asistente con key invalida da error y no lee la entrada', async () =>
 });
 
 test('GET /asistente con el KV caido falla cerrado', async () => {
-  const kv = mundo({ listaFalla: true, extra: { ['asis:' + KEY + ':' + HOY]: JSON.stringify({ items: [{ id: 'a' }] }) } });
+  const kv = mundo({ kvFalla: true, extra: { ['asis:' + KEY + ':' + HOY]: JSON.stringify({ items: [{ id: 'a' }] }) } });
   const r = await pedir(kv, 'GET', '/asistente?key=' + KEY + '&date=' + HOY);
   assert.ok(r.cuerpo.error);
   assert.equal(r.cuerpo.ready, false);
@@ -249,7 +252,7 @@ test('GET /force-asistente sin key da 400 y con key invalida no corre ni toca la
 
 test('GET /force-asistente con el KV caido falla cerrado', async () => {
   const marca = 'asis_mark:' + KEY + ':' + HOY + ':manana';
-  const kv = mundo({ listaFalla: true, extra: { [marca]: '1' } });
+  const kv = mundo({ kvFalla: true, extra: { [marca]: '1' } });
   const a = anthropicFalso([]);
   try {
     const r = await conReloj(MANANA, () => pedir(kv, 'GET', '/force-asistente?key=' + KEY + '&pasada=manana'));

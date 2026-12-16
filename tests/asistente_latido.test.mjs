@@ -121,12 +121,14 @@ test('con una key inventada no escribe nada y da 401', async () => {
 });
 
 test('si el KV se cae al validar, falla CERRADO y no escribe', async () => {
-  // La validacion de la key usa KV.list; si lanza, _syncKeyValida da false.
-  // Fallar abierto dejaria a cualquiera escribir el latido de una key ajena.
+  // Si el KV lanza al validar, _syncKeyValida da false. Fallar abierto dejaria a
+  // cualquiera escribir el latido de una key ajena. Se rompe el KV ENTERO: desde
+  // el hallazgo 7 la validacion lee el registro y ademas puede listar.
   const kv = mundo({ blobMs: MANANA - 2 * H });
   const w = await cargarWorker();
   const env = envFalso({ LBP_KV: kv });
   env.LBP_KV.list = async () => { throw new Error('kv caido'); };
+  env.LBP_KV.get = async () => { throw new Error('kv caido'); };
   const req = new Request('https://w.test/latido', { method: 'POST',
     body: JSON.stringify({ syncKey: 'k_uno', equipo: 'mac', lastSave: 1 }) });
   const res = await conReloj(MANANA, () => w.fetch(req, env));

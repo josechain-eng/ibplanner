@@ -227,6 +227,11 @@ async function handleRequest(request, env) {
         }, 413);
       }
       await env.LBP_KV.put(`data:${syncKey}`, serialized, { expirationTtl: 60 * 60 * 24 * 365 });
+      // El registro manda en todo el sistema: el cron SOLO respalda y dispara
+      // alarmas de las claves que estan ahi. Sincronizar no registraba, asi que
+      // un equipo que nunca pusiera una alarma ni aceptara notificaciones se
+      // quedaba sin respaldo diario, en silencio. Auditoria 16-dic-2026.
+      await registerSyncKey(env, syncKey);
       await anotarQuienEscribe(env, syncKey, equipo, request);
       const sizeMB = (serialized.length / (1024 * 1024)).toFixed(2);
       return json({ ok: true, sizeMB });
@@ -2092,10 +2097,22 @@ function _sideArmar(base, ventas, hoy, meta) {
   });
 }
 
+// Vale si la clave esta en el registro: eso es una LECTURA (100.000 por dia)
+// en lugar de una operacion de LISTA (1.000 por dia), que es el recurso escaso
+// y el que ya dejo el servicio caido una vez. El registro ya era la fuente de
+// verdad del resto del sistema. Auditoria 16-dic-2026, hallazgo 7.
 async function _syncKeyValida(env, syncKey) {
+  if (!syncKey) return false;
   try {
+    const reg = JSON.parse((await env.LBP_KV.get('synckeys_registry')) || '[]');
+    if (Array.isArray(reg) && reg.indexOf(syncKey) !== -1) return true;
+    // Respaldo para una clave anterior al registro: se comprueba como antes y,
+    // si es buena, se registra. Asi gasta una lista UNA sola vez en su vida, y
+    // una clave legitima nunca queda afuera por este cambio.
     const rk = await env.LBP_KV.list({ prefix: 'data:' + syncKey, limit: 1 });
-    return ((rk && rk.keys) || []).some(k => k && k.name === 'data:' + syncKey);
+    const existe = ((rk && rk.keys) || []).some(k => k && k.name === 'data:' + syncKey);
+    if (existe) await registerSyncKey(env, syncKey);
+    return existe;
   } catch (err) { return false; }
 }
 
