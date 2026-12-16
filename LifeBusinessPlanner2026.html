@@ -5014,8 +5014,21 @@ window._alPrimerPullDeNube = function(fn, o) {
 //  - ts === undefined: el worker todavia no contesto. No se sabe, no se avisa.
 //  - ts nulo, vacio o ilegible: nunca publico (un ts roto NO puede hacer pasar
 //    por al dia una lista que lleva dias sin moverse).
+//  - `err`: /meeting-proposals contesta 200 con {error, completa:false} y SIN ts
+//    en cinco casos (falta la key, key invalida, falta BRIEFING_KEY, el briefing
+//    no contesta OK, excepcion). Sin distinguirlo, el aviso culpaba al PUENTE de
+//    no haber publicado nunca cuando el puente puede estar perfecto y lo caido
+//    es el worker o el briefing. El error gana sobre la antiguedad del ts: con
+//    un error el ts no se actualiza, asi que el que haya es de antes y «sin leer
+//    desde el ...» mandaria a mirar el lado equivocado. El texto lo escribe el
+//    worker (no es texto de correo) y entra al DOM como hijo de texto.
 // Fecha y hora LOCALES a mano: toISOString() corre el dia en Bolivia (UTC-4).
-window._puenteReunionesAviso = function(ts, ahoraMs) {
+window._puenteReunionesAviso = function(ts, ahoraMs, err) {
+  if (err) {
+    return '\u26a0 No pude traer las invitaciones (' + String(err).slice(0, 160) +
+      '). Lo que falla es el worker o el briefing, no necesariamente el puente: ' +
+      'esta lista puede estar incompleta.';
+  }
   if (ts === undefined) return '';
   var t = ts ? new Date(ts).getTime() : NaN;
   if (isNaN(t)) {
@@ -5038,7 +5051,14 @@ window._outlookPull = function(setDataFn) {
       // guarda siempre que llegue una respuesta --que `completa` sea false es
       // justo el caso en el que hay algo que avisar-- y nunca cuando no llega:
       // "el worker no contesto" no es "el puente nunca publico".
-      if (payload) {
+      // Una respuesta con `error` tampoco toca el ts: son los cinco casos en que
+      // el endpoint contesta 200 sin ts (ver _puenteReunionesAviso), y ponerlo en
+      // null hacia decir que el puente nunca publico cuando el puente esta bien.
+      if (payload && payload.error) {
+        window._lbpOutlookErr = String(payload.error).slice(0, 160);
+        try { window.dispatchEvent(new Event('lbp_outlook_ts')); } catch (e) {}
+      } else if (payload) {
+        window._lbpOutlookErr = '';
         window._lbpOutlookTs = payload.ts || null;
         try { window.dispatchEvent(new Event('lbp_outlook_ts')); } catch (e) {}
       }
@@ -11795,10 +11815,10 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
   // Aviso de puente mudo para las invitaciones. El ts lo guarda _outlookPull al
   // contestar el worker; el evento es para que el aviso no se quede viejo cuando
   // la lectura llega con esta pantalla ya abierta.
-  var _pzS=useState(function(){ return window._puenteReunionesAviso(window._lbpOutlookTs, Date.now()); }),
+  var _pzS=useState(function(){ return window._puenteReunionesAviso(window._lbpOutlookTs, Date.now(), window._lbpOutlookErr); }),
       _pzS2=_slicedToArray(_pzS,2), puenteAviso=_pzS2[0], setPuenteAviso=_pzS2[1];
   useEffect(function(){
-    var on=function(){ setPuenteAviso(window._puenteReunionesAviso(window._lbpOutlookTs, Date.now())); };
+    var on=function(){ setPuenteAviso(window._puenteReunionesAviso(window._lbpOutlookTs, Date.now(), window._lbpOutlookErr)); };
     window.addEventListener('lbp_outlook_ts', on);
     return function(){ window.removeEventListener('lbp_outlook_ts', on); };
   },[]);

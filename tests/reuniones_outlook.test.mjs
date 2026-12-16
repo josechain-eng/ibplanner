@@ -1186,3 +1186,57 @@ test('la pantalla de Reuniones pinta el aviso del puente', () => {
   assert.ok(/addEventListener\('lbp_outlook_ts'/.test(pantalla), 'no escucha la lectura nueva: el aviso se quedaria viejo');
   assert.ok(/_puenteReunionesAviso\(window\._lbpOutlookTs/.test(pantalla), 'no lo calcula del ts guardado');
 });
+
+// ── Ronda 2: el aviso no puede culpar al componente equivocado ───────────────
+// /meeting-proposals contesta HTTP 200 con {error, completa:false, eventos:[]} y
+// SIN ts en cinco casos (falta la key, key invalida, falta BRIEFING_KEY, el
+// briefing no contesta OK, excepcion). `payload` es verdadero, asi que el ts
+// pasaba a null y el aviso decia que el puente nunca publico cuando el puente
+// puede estar perfecto y lo caido es el worker o el briefing: el mismo
+// diagnostico equivocado que el del try partido del puente.
+const ERR_WORKER = 'Briefing respondio 500 (binding)';
+
+test('un error del worker se dice como error del worker, no como puente mudo', () => {
+  const t = avisoPuente(null, AHORA_AV, ERR_WORKER);
+  assert.match(t, /^⚠ /);
+  assert.ok(/worker|briefing/i.test(t), 'no nombra que lado esta caido: ' + t);
+  assert.doesNotMatch(t, /no public/i, 'sigue culpando al puente');
+  assert.ok(t.indexOf(ERR_WORKER) !== -1, 'no muestra la causa que mando el worker');
+});
+
+test('el error del worker gana sobre la antiguedad del ts', () => {
+  // Con un error el ts NO se actualiza, asi que el que haya puede ser de antes.
+  // Decir «sin leer desde el …» ahi seria mandar a mirar el puente equivocado.
+  const t = avisoPuente(haceHoras(30), AHORA_AV, ERR_WORKER);
+  assert.ok(/worker|briefing/i.test(t), t);
+  assert.doesNotMatch(t, /sin leer desde/, t);
+});
+
+test('sin error el aviso es exactamente el de antes', () => {
+  assert.equal(avisoPuente(haceHoras(1), AHORA_AV, ''), '');
+  assert.equal(avisoPuente(haceHoras(1), AHORA_AV, undefined), '');
+  assert.match(avisoPuente(null, AHORA_AV, ''), /no public/i);
+});
+
+test('_outlookPull no toca el ts cuando el worker contesta con error', async () => {
+  // Es justo el caso que fabricaba el diagnostico falso: 200 con error y sin ts.
+  const e = entornoTs({ error: ERR_WORKER, completa: false, eventos: [] });
+  await e.pull;
+  assert.equal('_lbpOutlookTs' in e.win, false, 'un error del worker no puede fabricar «nunca publico»');
+  assert.equal(e.win._lbpOutlookErr, ERR_WORKER);
+  assert.deepEqual(e.marcas.eventos, ['lbp_outlook_ts'], 'la pantalla tiene que enterarse igual');
+});
+
+test('una lectura sana limpia el error anterior', async () => {
+  const e = entornoTs({ ts: '2026-12-16T08:00:00', completa: true, eventos: [] });
+  await e.pull;
+  assert.equal(e.win._lbpOutlookErr, '');
+  assert.equal(e.win._lbpOutlookTs, '2026-12-16T08:00:00');
+});
+
+test('la pantalla de Reuniones le pasa el error al aviso', () => {
+  const i = html.indexOf('Meetings & Events"');
+  const pantalla = html.slice(i - 30000, i + 4000);
+  assert.ok(/_puenteReunionesAviso\(window\._lbpOutlookTs, Date\.now\(\), window\._lbpOutlookErr\)/.test(pantalla),
+    'la pantalla calcula el aviso sin el error: culparia al puente');
+});
