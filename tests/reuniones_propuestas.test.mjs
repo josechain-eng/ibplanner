@@ -182,8 +182,8 @@ test('suprimir no toca la lista de entrada', () => {
   assert.equal(_rpSuprimirDuplicadas(lista, m).length, 0);
   assert.equal(lista.length, 1);
 });
-// El worker (_tpHiloId) y la app normalizan el titulo por separado: la tabla es la
-// misma de task_proposals.test.mjs. Si divergen, la supresion falla en silencio.
+// Fija el lado de la APP contra la tabla de task_proposals.test.mjs (copiada a mano:
+// no ejecuta _tpHiloId del worker). Solo prueba que la app no cambie.
 test('la normalizacion del titulo coincide con la del worker', () => {
   for (const [asunto, esperado] of [['Pago Royalty Fogo', 'pago royalty fogo'],
     ['RE: Pago Royalty Fogo', 'pago royalty fogo'], ['Fwd: Pago Royalty Fogo', 'pago royalty fogo'],
@@ -203,7 +203,7 @@ test('si la invitacion llega despues, actualiza la reunion y no crea otra', () =
   const r = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
   assert.equal(r.meetings.length, 1);
   assert.equal(r.meetings[0].outlookEventId, 'u1');
-  assert.equal(r.meetings[0].id, 'm1');
+  assert.equal(r.meetings[0].id, 'outlook_u1');   // la identidad que tendria si hubiera nacido de la invitacion
   assert.equal(r.meetings[0].rpId, 'h1:2026-12-16:11:00');
   assert.equal(r.meetings[0].endTime, '11:30');
 });
@@ -243,4 +243,54 @@ test('si la decision se perdio, el tilde no crea una segunda reunion', () => {
   assert.equal(otra.res.creadas, 0);
   // y la decision perdida queda restaurada: no vuelve a ofrecerse
   assert.deepEqual(otra.reunionesDecididas.map(x => [x.id, x.decision]), [[PROPUESTA.id, 'ok']]);
+});
+
+// ---- Ronda 2: lo borrado sigue borrado, y el empate se resuelve a la primera ----
+// _lbpRecordDel: tombstone bajo el id de la reunion borrada, con la marca de tiempo.
+const borrar = (ms, id) => ({ meetings: ms.filter(m => m.id !== id), tombs: { [id]: AHORA - 1000 } });
+test('borrar una reunion adoptada no la recrea en la lectura siguiente', () => {
+  const adoptada = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA).meetings[0];
+  assert.equal(adoptada.outlookEventId, 'u1');
+  const { meetings, tombs } = borrar([adoptada], adoptada.id);
+  const r = _mezclarOutlook(meetings, PAYLOAD_CON_ESA_REUNION, [], tombs, AHORA);
+  assert.equal(r.meetings.length, 0, 'la reunion borrada volvio');
+  assert.ok(!r.cambios.some(c => c.tipo === 'NUEVA'));
+});
+test('control: la misma lectura SIN el tombstone si la recrea', () => {
+  const r = _mezclarOutlook([], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  assert.equal(r.meetings.length, 1);
+});
+test('un uid que Pepe borro a proposito no se ata a una propuesta recien aceptada', () => {
+  const r = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], { outlook_u1: AHORA - 1000 }, AHORA);
+  assert.equal(r.meetings.length, 1);
+  assert.equal(r.meetings[0].outlookEventId, undefined);
+  assert.equal(r.meetings[0].id, 'm1');
+});
+test('adoptar pide soltar las alarmas del id viejo', () => {
+  const alarma = { enabled: true, auto: true, datetime: '2026-12-16T10:00' };
+  const r = _mezclarOutlook([previaDe({ alarm: alarma })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  const c = r.cambios.find(x => x.tipo === 'ADOPTADA');
+  assert.ok(c);
+  assert.equal(c.meetingViejo.id, 'm1');
+  assert.equal(c.meetingViejo.alarm, alarma);
+  assert.equal(c.meeting.id, 'outlook_u1');
+});
+test('empate: con dos propuestas iguales se adopta la primera de la lista y la otra queda sin atar', () => {
+  const r = _mezclarOutlook([previaDe({ id: 'primera' }), previaDe({ id: 'segunda' })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  assert.equal(r.meetings.length, 2);
+  const atadas = r.meetings.filter(x => x.outlookEventId);
+  assert.equal(atadas.length, 1);
+  assert.equal(atadas[0].rpId, 'h1:2026-12-16:11:00');
+  assert.equal(r.meetings[0].outlookEventId, 'u1');          // la primera
+  assert.equal(r.meetings[1].outlookEventId, undefined);     // la segunda, intacta
+  assert.equal(r.meetings[1].id, 'segunda');
+});
+test('_soltarAlarmasViejas suelta las alarmas del id viejo de una reunion adoptada', () => {
+  const llamadas = [];
+  const soltar = new Function('_cancelEntityCloudAlarms', fuente('_soltarAlarmasViejas') + '\nreturn _soltarAlarmasViejas;')(
+    (ent, al) => llamadas.push([ent.id, al.datetime]));
+  const alarma = { enabled: true, datetime: '2026-12-16T10:00' };
+  const r = _mezclarOutlook([previaDe({ alarm: alarma })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  soltar(r.cambios);
+  assert.deepEqual(llamadas, [['m1', '2026-12-16T10:00']]);
 });
