@@ -37,9 +37,11 @@ function corte(ini, fin) {
 const detect = cuerpo(html.indexOf('window._detectClientId = function'));
 const alias = cuerpo(html.indexOf('window._LBP_CLIENT_ALIASES = {'));
 const prologo = 'var window = {};\n' + alias + ';\n' + detect + ';\n';
-const f = new Function(prologo + ['uid', '_fechaLocal', '_clienteDeOrganizador'].map(fuente).join('\n') + '\n' +
-  ['_tpPodarDecididas', '_rpFiltrar', '_rpAplicar'].map(fuenteWindow).join('\n') + '\nreturn window;')();
-const { _rpFiltrar, _rpAplicar } = f;
+const f = new Function(prologo + ['uid', '_fechaLocal', '_clienteDeOrganizador', 'defaultAlarm', '_esDiaEntero',
+  '_alarmaReunionGcal', '_reunionDeOutlook', '_rpNormTitulo', '_mezclarOutlook'].map(fuente).join('\n') + '\n' +
+  ['_tpPodarDecididas', '_rpFiltrar', '_rpAplicar', '_rpSuprimirDuplicadas'].map(fuenteWindow).join('\n') +
+  '\nwindow._mezclarOutlook = _mezclarOutlook; window._rpNormTitulo = _rpNormTitulo; return window;')();
+const { _rpFiltrar, _rpAplicar, _rpSuprimirDuplicadas, _mezclarOutlook, _rpNormTitulo } = f;
 
 const AHORA = new Date('2026-12-16T10:00:00-04:00').getTime();
 const PROPUESTA = { id: 'h1:2026-12-16:11:00', hiloId: 'h1', titulo: 'Revision del pedido',
@@ -146,4 +148,99 @@ test('control: sin la clave en _SYNC_LISTS la decision del celular SI se pierde'
   const r = mezclar({ reunionesDecididas: [dec('h1:2026-12-16:11:00', 'no')] },
                     { reunionesDecididas: [dec('h2:2026-12-17:09:00', 'ok')] });
   assert.ok(!r.reunionesDecididas.some(x => x.id === 'h1:2026-12-16:11:00'));
+});
+
+// ---- Una reunion se decide una sola vez, venga por donde venga ----
+test('una reunion que ya entro por invitacion no se propone por texto', () => {
+  const m = [{ title: 'Call marca', date: '2026-12-16', startTime: '11:00', outlookEventId: 'u1' }];
+  assert.deepEqual(
+    _rpSuprimirDuplicadas([{ titulo: 'Re: Call marca', fecha: '2026-12-16', hora: '11:00' }], m), []);
+});
+test('la misma reunion a otra hora si se propone', () => {
+  const m = [{ title: 'Call marca', date: '2026-12-16', startTime: '11:00' }];
+  assert.equal(
+    _rpSuprimirDuplicadas([{ titulo: 'Call marca', fecha: '2026-12-16', hora: '16:00' }], m).length, 1);
+});
+test('el mismo titulo en otra fecha si se propone', () => {
+  const m = [{ title: 'Call marca', date: '2026-12-15', startTime: '11:00' }];
+  assert.equal(
+    _rpSuprimirDuplicadas([{ titulo: 'Call marca', fecha: '2026-12-16', hora: '11:00' }], m).length, 1);
+});
+test('otro titulo a la misma fecha y hora si se propone', () => {
+  const m = [{ title: 'Pedido Mango', date: '2026-12-16', startTime: '11:00' }];
+  assert.equal(
+    _rpSuprimirDuplicadas([{ titulo: 'Call marca', fecha: '2026-12-16', hora: '11:00' }], m).length, 1);
+});
+test('una reunion que ya nacio de esa propuesta no se propone aunque la hayan renombrado', () => {
+  const m = [{ title: 'Otro nombre', date: '2026-12-20', startTime: '09:00', rpId: 'h1:2026-12-16:11:00' }];
+  assert.deepEqual(_rpSuprimirDuplicadas([{ id: 'h1:2026-12-16:11:00', titulo: 'Call marca',
+    fecha: '2026-12-16', hora: '11:00' }], m), []);
+});
+test('suprimir no toca la lista de entrada', () => {
+  const lista = [{ titulo: 'Call marca', fecha: '2026-12-16', hora: '11:00' }];
+  const m = [{ title: 'Call marca', date: '2026-12-16', startTime: '11:00' }];
+  assert.equal(_rpSuprimirDuplicadas(lista, m).length, 0);
+  assert.equal(lista.length, 1);
+});
+// El worker (_tpHiloId) y la app normalizan el titulo por separado: la tabla es la
+// misma de task_proposals.test.mjs. Si divergen, la supresion falla en silencio.
+test('la normalizacion del titulo coincide con la del worker', () => {
+  for (const [asunto, esperado] of [['Pago Royalty Fogo', 'pago royalty fogo'],
+    ['RE: Pago Royalty Fogo', 'pago royalty fogo'], ['Fwd: Pago Royalty Fogo', 'pago royalty fogo'],
+    ['RES:Pago Royalty Fogo', 'pago royalty fogo'], ['RV : Pago Royalty Fogo', 'pago royalty fogo'],
+    ['  RV : Pago Royalty Fogo  ', 'rv : pago royalty fogo'],
+    ['Re: Re: Pago Royalty Fogo', 're: pago royalty fogo']]) {
+    assert.equal(_rpNormTitulo(asunto), esperado, asunto);
+  }
+});
+
+const PAYLOAD_CON_ESA_REUNION = { completa: true, eventos: [{ uid: 'u1', titulo: 'Call marca',
+  fecha: '2026-12-16', inicio: '11:00', fin: '11:30', diaEntero: false, estado: 'ACEPTADA',
+  organizador: 'org', otrosUids: [] }] };
+const previaDe = (o = {}) => Object.assign({ id: 'm1', title: 'Call marca', date: '2026-12-16', startTime: '11:00',
+  endTime: '11:00', status: 'SCHEDULED', confirmacion: 'PROPUESTA', rpId: 'h1:2026-12-16:11:00' }, o);
+test('si la invitacion llega despues, actualiza la reunion y no crea otra', () => {
+  const r = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  assert.equal(r.meetings.length, 1);
+  assert.equal(r.meetings[0].outlookEventId, 'u1');
+  assert.equal(r.meetings[0].id, 'm1');
+  assert.equal(r.meetings[0].rpId, 'h1:2026-12-16:11:00');
+  assert.equal(r.meetings[0].endTime, '11:30');
+});
+test('la invitacion tardia con otra hora no adopta la reunion de la propuesta', () => {
+  const r = _mezclarOutlook([previaDe({ startTime: '16:00', endTime: '16:00' })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  assert.equal(r.meetings.length, 2);
+});
+test('una reunion escrita a mano (sin rpId) nunca se adopta', () => {
+  const m = previaDe(); delete m.rpId;
+  const r = _mezclarOutlook([m], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  assert.equal(r.meetings.length, 2);
+  assert.equal(r.meetings.find(x => x.id === 'm1').outlookEventId, undefined);
+});
+test('dos invitaciones iguales adoptan cada una su propia reunion de propuesta', () => {
+  const dos = { completa: true, eventos: [PAYLOAD_CON_ESA_REUNION.eventos[0],
+    Object.assign({}, PAYLOAD_CON_ESA_REUNION.eventos[0], { uid: 'u2' })] };
+  const r = _mezclarOutlook([previaDe(), previaDe({ id: 'm2' })], dos, [], {}, AHORA);
+  assert.equal(r.meetings.length, 2);
+  assert.deepEqual(r.meetings.map(x => x.outlookEventId).sort(), ['u1', 'u2']);
+});
+test('una invitacion adopta una sola reunion de propuesta', () => {
+  const r = _mezclarOutlook([previaDe(), previaDe({ id: 'm2' })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  assert.equal(r.meetings.filter(x => x.outlookEventId === 'u1').length, 1);
+  assert.equal(r.meetings.length, 2);
+});
+test('adoptar no se anuncia como cambio de hora', () => {
+  const r = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
+  assert.ok(!r.cambios.some(c => c.tipo === 'MOVIDA' || c.tipo === 'NUEVA'));
+});
+
+// ---- La decision perdida no duplica ----
+test('si la decision se perdio, el tilde no crea una segunda reunion', () => {
+  const primera = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]);
+  const sinDecisiones = { meetings: primera.meetings, clients: [], reunionesDecididas: [] };
+  const otra = _rpAplicar(sinDecisiones, [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.equal(otra.meetings.length, primera.meetings.length);
+  assert.equal(otra.res.creadas, 0);
+  // y la decision perdida queda restaurada: no vuelve a ofrecerse
+  assert.deepEqual(otra.reunionesDecididas.map(x => [x.id, x.decision]), [[PROPUESTA.id, 'ok']]);
 });

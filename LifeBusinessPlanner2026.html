@@ -4654,6 +4654,14 @@ function _reunionDeOutlook(ev, clients, ahoraMs) {
   if (a) m.alarm = a;
   return m;
 }
+// Titulo normalizado para reconocer la misma reunion en dos orígenes (invitacion
+// y prosa de un correo). ESPEJO de _tpHiloId del worker: minusculas y UN solo
+// prefijo re|res|fwd|rv, trim al final. No quitar prefijos repetidos ni
+// recortar antes del prefijo: si las dos copias divergen la supresion falla en
+// silencio (task_proposals.test.mjs y reuniones_propuestas.test.mjs la vigilan).
+function _rpNormTitulo(t) {
+  return String(t || '').toLowerCase().replace(/^(re|res|fwd|rv)\s*:\s*/i, '').trim();
+}
 // Mezcla la lectura de Outlook con las reuniones de la app. Devuelve
 // { meetings, cambios }; `meetings` es la MISMA referencia si nada cambio.
 // Una lectura incompleta no cambia nada: es la ultima barrera contra cancelar
@@ -4662,6 +4670,35 @@ function _mezclarOutlook(meetings, payload, clients, deletedIds, ahoraMs) {
   var lista = meetings || [];
   var sin = { meetings: lista, cambios: [] };
   if (!payload || payload.completa !== true || !Array.isArray(payload.eventos)) return sin;
+  // Invitacion que llega DESPUES de que Pepe acepto la misma reunion como
+  // propuesta de texto: la reunion de la propuesta (lleva rpId, aun sin
+  // outlookEventId) pasa a ser la de la invitacion en vez de duplicarse. Solo se
+  // adopta por titulo + fecha + hora exactos, y nunca una que Pepe escribio a
+  // mano (sin rpId). Las dos estructuras siguen separadas: aca solo se le pone el
+  // uid a la reunion que Pepe ya acepto; la propuesta nunca se vuelve invitacion.
+  var adoptado = false;
+  var yaTienen = {};
+  lista.forEach(function(m) { if (m && m.outlookEventId) yaTienen[m.outlookEventId] = 1; });
+  payload.eventos.forEach(function(ev) {
+    if (!ev || !ev.uid || ev.estado === 'RECHAZADA' || ev.diaEntero) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(ev.fecha || ''))) return;
+    var uids = [ev.uid].concat(ev.otrosUids || []);
+    if (uids.some(function(u) { return yaTienen[u]; })) return;
+    var titulo = _rpNormTitulo(ev.titulo);
+    if (!titulo) return;
+    var idx = -1;
+    for (var i = 0; i < lista.length; i++) {
+      var m = lista[i];
+      if (!m || !m.rpId || m.outlookEventId || m.status === 'CANCELLED') continue;
+      if (m.date === ev.fecha && m.startTime === String(ev.inicio || '') && _rpNormTitulo(m.title) === titulo) { idx = i; break; }
+    }
+    if (idx < 0) return;
+    if (!adoptado) lista = lista.slice();
+    adoptado = true;
+    // endTime se iguala al de la invitacion: si no, adoptar pareceria una MOVIDA.
+    lista[idx] = Object.assign({}, lista[idx], { outlookEventId: ev.uid, endTime: String(ev.fin || ev.inicio || '') });
+    uids.forEach(function(u) { yaTienen[u] = 1; });
+  });
   var borrados = deletedIds || {};
   var hoy = _fechaLocal(new Date(ahoraMs));
   var cambios = [];
@@ -4682,7 +4719,7 @@ function _mezclarOutlook(meetings, payload, clients, deletedIds, ahoraMs) {
     return c;
   };
   var vistos = {};
-  var cambio = false;
+  var cambio = adoptado;
   var out = lista.map(function(m) {
     if (!m || !m.outlookEventId) return m;       // las que Pepe escribio: nunca
     var ev = porUid[m.outlookEventId];
@@ -5537,6 +5574,22 @@ window._rpFiltrar = function(reuniones, decididas, ahoraMs) {
     return true;
   });
 };
+// Saca las propuestas de texto que ya existen como reunion: mismo titulo
+// normalizado, misma fecha y misma hora (o una reunion nacida de esa propuesta,
+// por su rpId). Una invitacion es un hecho; la misma reunion propuesta por texto
+// seria preguntar dos veces por lo mismo.
+window._rpSuprimirDuplicadas = function(reuniones, meetings) {
+  var ms = meetings || [];
+  return (reuniones || []).filter(function(r) {
+    if (!r) return false;
+    var t = _rpNormTitulo(r.titulo);
+    return !ms.some(function(m) {
+      if (!m) return false;
+      if (r.id && m.rpId === r.id) return true;
+      return !!t && m.date === r.fecha && m.startTime === r.hora && _rpNormTitulo(m.title) === t;
+    });
+  });
+};
 // Aplica decisiones [{reunion, decision:'ok'|'no'}] sin tocar `data`: devuelve
 // { meetings, reunionesDecididas, res:{creadas, descartadas, detalle} }.
 // La reunion creada lleva `confirmacion:'PROPUESTA'` y NO lleva `alarm`:
@@ -5563,6 +5616,13 @@ window._rpAplicar = function(data, decisiones) {
       return;
     }
     if (x.decision !== 'ok') return;
+    // Segunda barrera: si la decision se perdio (poda, mezcla) pero la reunion ya
+    // existe (rpId), no se crea otra; se restaura la decision para no volver a ofrecerla.
+    if (meetings.some(function(m) { return m && m.rpId === r.id; })) {
+      decididas.push({ id: r.id, decision: 'ok', ts: ts });
+      res.detalle.push('Ya existe: ' + r.titulo);
+      return;
+    }
     var cli = _clienteDeOrganizador(r.de, (data && data.clients) || []);
     meetings.push({
       id: uid(), rpId: r.id,
