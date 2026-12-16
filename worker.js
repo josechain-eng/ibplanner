@@ -1051,7 +1051,10 @@ async function handleRequest(request, env) {
       if (!refresh) {
         try {
           const c = await env.LBP_KV.get(cacheKey);
-          if (c) return json(Object.assign({ reuniones: [] }, JSON.parse(c), { cacheada: true }), 200);
+          // Una entrada escrita antes de las reuniones no trae la clave: seria servir
+          // "ninguna reunion" cuando en realidad es "esto es anterior a la funcion". Se recalcula.
+          const cj = c ? JSON.parse(c) : null;
+          if (cj && Array.isArray(cj.reuniones)) return json(Object.assign(cj, { cacheada: true }), 200);
         } catch (err) { /* cache ilegible: se recalcula */ }
       }
       const briefKey = env.BRIEFING_KEY;
@@ -1111,11 +1114,19 @@ async function handleRequest(request, env) {
         (titulos.length ? titulos.map(function (t) { return '- ' + t; }).join('\n') : '(ninguna)') + '\n\n';
       // Cada hilo con TODOS sus mensajes, del mas viejo al mas nuevo. Un hilo
       // publicado antes de la Tarea 1 no trae mensajes: se cae al snippet.
+      function mensajesDe(h) {
+        return Array.isArray(h.mensajes) && h.mensajes.length
+          ? h.mensajes.slice().reverse()
+          : [{ from: h.from, date: h.date, snippet: h.snippet }];
+      }
+      // Lo que el modelo pudo leer de un hilo: asunto y mensajes, con el mismo recorte.
+      function textoDe(h) {
+        return String(h.subject || '').slice(0, 160) + '\n' +
+          mensajesDe(h).map(function (m) { return String(m.snippet || '').slice(0, 1200); }).join('\n');
+      }
       function cuerpoHilos(lista) {
         return 'CORREOS:\n' + lista.map(function (h) {
-          const ms = Array.isArray(h.mensajes) && h.mensajes.length
-            ? h.mensajes.slice().reverse()
-            : [{ from: h.from, date: h.date, snippet: h.snippet }];
+          const ms = mensajesDe(h);
           return '[' + h.n + '] FECHA: ' + (h.date || '?') + '\nDE: ' + String(h.from || '').slice(0, 120) +
                  '\nASUNTO: ' + String(h.subject || '').slice(0, 160) + '\nMENSAJES (del mas viejo al mas nuevo):\n' +
                  ms.map(function (m) {
@@ -1170,6 +1181,7 @@ async function handleRequest(request, env) {
         const crudas = (r.reuniones || []).filter(function (x) { return x && Number.isInteger(Number(x.correo)) && numerados[Number(x.correo) - 1]; });
         _tpReunionesValidas(crudas).forEach(function (x) {
           const h = numerados[Number(x.correo) - 1];
+          if (!_tpCitaEnTexto(x.cita, textoDe(h))) return;
           const id = _tpReunionId(h.subject, h.threadId, x.fecha, x.hora);
           if (reunionesVistas.has(id)) return;
           reunionesVistas.add(id);
@@ -2090,9 +2102,21 @@ function _tpReunionId(subject, threadId, fecha, hora) {
   return _tpHiloId(subject, threadId) + ':' + fecha + ':' + hora;
 }
 
+// Normalizacion de la cita: minusculas y espacios colapsados. No toca acentos ni puntuacion.
+function _tpNorm(t) { return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+
+// La cita se muestra al usuario como palabras del correo: tiene que ser, tras normalizar,
+// un trozo textual de lo que se le mando al modelo. Una parafrasis no pasa (a proposito).
+function _tpCitaEnTexto(cita, texto) {
+  const c = _tpNorm(cita);
+  return c.length > 0 && _tpNorm(texto).indexOf(c) !== -1;
+}
+
 // Una reunion propuesta solo pasa con fecha real del calendario, hora HH:MM en
-// rango y una cita textual del correo: sin cita no hay propuesta, y eso impide
-// que una hora inventada llegue a la app.
+// rango y una cita no vacia. Esta funcion solo valida la forma; que la cita sea
+// de verdad texto del correo lo garantiza _tpCitaEnTexto en el endpoint. Ni una
+// ni otra prueban que la fecha u hora sean las acordadas: lo que se garantiza es
+// que la cita mostrada al usuario existe en el hilo.
 function _tpReunionesValidas(lista) {
   if (!Array.isArray(lista)) return [];
   return lista.filter(function (r) {

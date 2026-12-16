@@ -207,11 +207,11 @@ test('una tanda caida se informa: fallos y tandas viajan al cliente y la respues
 // copia del worker con un export extra, solo para poder llamarlas.
 async function internas() {
   const tmp = path.join(import.meta.dirname, '.worker_tp_int_test.mjs');
-  fs.writeFileSync(tmp, SRC + '\nexport { _tpReunionId, _tpReunionesValidas, _tpHiloId };\n');
+  fs.writeFileSync(tmp, SRC + '\nexport { _tpReunionId, _tpReunionesValidas, _tpHiloId, _tpCitaEnTexto };\n');
   try { return await import('file://' + tmp + '?t=' + Date.now()); }
   finally { fs.unlinkSync(tmp); }
 }
-const { _tpReunionId, _tpReunionesValidas, _tpHiloId } = await internas();
+const { _tpReunionId, _tpReunionesValidas, _tpHiloId, _tpCitaEnTexto } = await internas();
 
 test('el id de una reunion lo arma el worker, no el modelo', () => {
   assert.equal(_tpReunionId('Re: Call marca', 't1', '2026-12-16', '11:00'),
@@ -294,12 +294,31 @@ test('las reuniones viajan por el cache junto con propuestas', async () => {
   assert.deepEqual(b.reuniones, a.reuniones);
 });
 
-test('un cache viejo sin reuniones responde reuniones: []', async () => {
+test('un cache escrito antes de las reuniones se recalcula, no se sirve como lista vacia', async () => {
   const env = entorno();
   kv.set('tprop:lbp_x:' + HOY + ':10', JSON.stringify({ propuestas: [], days: 10 }));
   const b = await llamar(env);
-  assert.equal(b.cacheada, true);
-  assert.deepEqual(b.reuniones, []);
+  assert.equal(b.cacheada, false);
+  assert.equal(llamadasModelo, 1);
+  assert.ok(JSON.parse(kv.get('tprop:lbp_x:' + HOY + ':10')).reuniones, 'queda reescrito con la clave');
+});
+
+test('una cita que difiere del correo solo en espacios y mayusculas se acepta', () => {
+  assert.equal(_tpCitaEnTexto('NOS  VEMOS el jueves\n a las 4', 'Hola. Nos vemos el   jueves a las 4, saludos'), true);
+});
+
+test('una parafrasis de la cita se rechaza', () => {
+  assert.equal(_tpCitaEnTexto('quedamos el jueves a las cuatro', 'Hola. Nos vemos el jueves a las 4, saludos'), false);
+  assert.equal(_tpCitaEnTexto('', 'cualquier texto'), false);
+});
+
+test('en el endpoint, una reunion con cita parafraseada se descarta y la textual pasa', async () => {
+  const env = entorno();
+  const buena = { correo: 1, titulo: 'Buena', fecha: '2026-12-17', hora: '16:00', cita: 'FAVOR  revisar el pago del royalty de octubre' };
+  const parafrasis = { correo: 1, titulo: 'Parafrasis', fecha: '2026-12-18', hora: '10:00', cita: 'pagar el royalty de octubre' };
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ propuestas: [], reuniones: [buena, parafrasis] }) }] }), { status: 200 });
+  const b = await llamar(env);
+  assert.deepEqual(b.reuniones.map(r => r.titulo), ['Buena']);
 });
 
 test('las fallas y el caso sin correos tambien traen reuniones: []', async () => {
