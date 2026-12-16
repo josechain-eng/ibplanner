@@ -5646,6 +5646,10 @@ window._rpEstadoReuniones = function(res, ahoraMs) {
   if (isNaN(ts)) return { estado: 'incierto', texto: 'El puente de Outlook todavía no publicó correos: no sé si hay reuniones propuestas.' };
   if (ahoraMs - ts > 24 * 3600 * 1000) return { estado: 'incierto', texto: 'Tu correo no se lee desde hace más de un día: no sé si hay reuniones nuevas.' };
   if (res.fallos > 0) return { estado: 'incierto', texto: 'La IA no pudo leer parte de tus correos: no sé si hay reuniones propuestas.' };
+  // Hilos que se cortaron sin leer: la lectura no termino, asi que "nada" no es una respuesta.
+  if (res.recortados > 0) return { estado: 'incierto', texto: 'Leí solo los correos más recientes; ' + res.recortados + ' más viejos quedaron sin leer: no sé si hay reuniones propuestas.' };
+  // Cero correos (o cero analizados) sin `note`: no se leyo nada, que no suene a "no habia nada".
+  if (res.correos === 0 || res.analizados === 0) return { estado: 'incierto', texto: 'No había correos para leer: no sé si hay reuniones propuestas.' };
   return { estado: 'vacio', texto: 'No hay reuniones propuestas en tus correos recientes.' };
 };
 // Una fila de reunion propuesta. `h` es React.createElement. TODO lo que viene

@@ -299,3 +299,80 @@ test('la tarjeta pinta las filas con _rpFilaReunion, decide con _rpAplicar y dic
   assert.match(bloque, /estadoReuniones\.texto/);
   assert.match(bloque, /meetings:x\.meetings,\s*reunionesDecididas:x\.reunionesDecididas/);
 });
+
+// ── Ronda 2: lectura sin terminar no tranquiliza ──
+test('hilos recortados sin leer no son "no hay reuniones"', () => {
+  const e = _rpEstadoReuniones(Object.assign({}, OK, { recortados: 7, analizados: 60 }), AHORA);
+  assert.equal(e.estado, 'incierto');
+  assert.match(e.texto, /sin leer/);
+  assert.doesNotMatch(e.texto, /^no hay reuniones/i);
+  // control: sin recortados la misma lectura SI es vacia
+  assert.equal(_rpEstadoReuniones(Object.assign({}, OK, { recortados: 0, analizados: 60 }), AHORA).estado, 'vacio');
+});
+test('cero correos (sin note) no es "no hay reuniones"', () => {
+  assert.equal(_rpEstadoReuniones(Object.assign({}, OK, { correos: 0 }), AHORA).estado, 'incierto');
+});
+test('cero analizados (sin note) no es "no hay reuniones"', () => {
+  const e = _rpEstadoReuniones(Object.assign({}, OK, { analizados: 0 }), AHORA);
+  assert.equal(e.estado, 'incierto');
+  assert.doesNotMatch(e.texto, /^no hay reuniones/i);
+});
+test('recortados con reuniones encontradas sigue siendo lista', () => {
+  assert.equal(_rpEstadoReuniones(Object.assign({}, OK, { recortados: 3, reuniones: [REU] }), AHORA).estado, 'lista');
+});
+
+// ── Ronda 2: aceptadaLocal contra los modos de falla de _mezclarOutlook ──
+function mezcladorLocal() {
+  const alias = cuerpoDe(html.indexOf('window._LBP_CLIENT_ALIASES = {'));
+  const detect = cuerpoDe(html.indexOf('window._detectClientId = function'));
+  const nombres = ['defaultAlarm', '_fechaLocal', '_esDiaEntero', '_alarmaReunionGcal', '_clienteDeOrganizador',
+    '_reunionDeOutlook', '_rpNormTitulo', '_idReunionOutlook', '_mezclarOutlook'];
+  const { _mezclarOutlook, _reunionDeOutlook } = new Function('var window = {};\n' + alias + ';\n' + detect + ';\n' +
+    nombres.map(fuenteFn).join('\n') + '\nreturn {' + nombres.join(',') + '};')();
+  const hoy = new Date(); hoy.setHours(9, 0, 0, 0);
+  const f = new Date(hoy); f.setDate(f.getDate() + 3);
+  const f2 = new Date(hoy); f2.setDate(f2.getDate() + 4);
+  const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const ev = { uid: 'UID' + 'B'.repeat(40), titulo: 'Reunion Mensual', fecha: iso(f), inicio: '16:00', fin: '16:30', diaEntero: false,
+    organizador: 'org', estado: 'PROPUESTA', otrosUids: [] };
+  const pay = (eventos) => ({ ts: '2026-12-16T12:00:00', completa: true, eventos });
+  const mia = _aceptarReunion(_reunionDeOutlook(ev, [], hoy.getTime()));
+  const mezclar = (eventos) => _mezclarOutlook([mia], pay(eventos), [], {}, hoy.getTime());
+  return { ev, mia, mezclar, fecha2: iso(f2) };
+}
+test('una invitacion aceptada en la app sigue siendo cancelable: el uid desaparece de una lectura completa', () => {
+  const { mia, mezclar } = mezcladorLocal();
+  assert.equal(mia.aceptadaLocal, true);
+  const r = mezclar([]);
+  assert.equal(r.meetings[0].status, 'CANCELLED');
+  assert.equal(r.meetings[0].alarm.enabled, false);
+  assert.deepEqual(r.cambios.map(c => c.tipo), ['CANCELADA']);
+});
+test('una invitacion aceptada en la app tambien se cancela si el organizador la rechaza', () => {
+  const { ev, mezclar } = mezcladorLocal();
+  const r = mezclar([Object.assign({}, ev, { estado: 'RECHAZADA' })]);
+  assert.equal(r.meetings[0].status, 'CANCELLED');
+  assert.equal(r.meetings[0].alarm.enabled, false);
+  assert.deepEqual(r.cambios.map(c => c.tipo), ['CANCELADA']);
+});
+test('solo cambia el titulo: la aceptacion se queda y el cambio se avisa como RETITULADA', () => {
+  const { ev, mezclar } = mezcladorLocal();
+  const r = mezclar([Object.assign({}, ev, { titulo: 'Otro nombre' })]);
+  assert.equal(r.meetings[0].confirmacion, 'ACEPTADA');
+  assert.equal(r.meetings[0].title, 'Otro nombre');
+  assert.deepEqual(r.cambios.map(c => c.tipo), ['RETITULADA']);
+});
+test('solo cambia la fecha: gana el organizador y la aceptacion se reinicia', () => {
+  const { ev, mezclar, fecha2 } = mezcladorLocal();
+  const r = mezclar([Object.assign({}, ev, { fecha: fecha2 })]);
+  assert.equal(r.meetings[0].date, fecha2);
+  assert.equal(r.meetings[0].confirmacion, 'PROPUESTA');
+  assert.equal(r.meetings[0].aceptadaLocal, false);
+  assert.deepEqual(r.cambios.map(c => c.tipo), ['MOVIDA']);
+});
+test('solo cambia la hora: gana el organizador y la aceptacion se reinicia', () => {
+  const { ev, mezclar } = mezcladorLocal();
+  const r = mezclar([Object.assign({}, ev, { inicio: '17:00', fin: '17:30' })]);
+  assert.equal(r.meetings[0].confirmacion, 'PROPUESTA');
+  assert.equal(r.meetings[0].aceptadaLocal, false);
+});
