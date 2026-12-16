@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.07';
+  window.LBP_VERSION = '6.08';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -4458,6 +4458,14 @@ function _chipReunion(m) {
     ? { texto: 'Propuesta', color: '#FF9800', fondo: 'rgba(255,152,0,.15)' }
     : { texto: 'Aceptada', color: '#4CAF50', fondo: 'rgba(76,175,80,.15)' };
 }
+// Aceptar una invitacion desde la app. Una invitacion entrante llega con
+// NEEDS-ACTION, o sea Propuesta, y con Outlook afuera nadie la pasaria nunca a
+// Aceptada: el tilde lo hace. `aceptadaLocal` deja constancia de que la decision
+// fue de Pepe, para que la proxima lectura del calendario no la vuelva a Propuesta
+// (ver _mezclarOutlook). No muta la reunion que recibe.
+function _aceptarReunion(m) {
+  return Object.assign({}, m, { confirmacion: 'ACEPTADA', aceptadaLocal: true });
+}
 // La alarma que le toca a una reunion importada, o null si no le toca ninguna.
 // Los saltos [30,45,55] sobre una base en T-60 dan avisos en T-60, T-30, T-15 y
 // T-5: es el mecanismo "escalante" que la app ya tiene (scheduleAlarms agenda
@@ -4761,6 +4769,10 @@ function _mezclarOutlook(meetings, payload, clients, deletedIds, ahoraMs) {
     var fin = dia ? '00:00' : String(ev.fin || ini);
     var movida = m.date !== ev.fecha || m.startTime !== ini || m.endTime !== fin;
     var conf = ev.estado === 'ACEPTADA' ? 'ACEPTADA' : 'PROPUESTA';
+    // Pepe la acepto en la app y Outlook sigue diciendo NEEDS-ACTION: la
+    // aceptacion se queda, salvo que la reunion se haya movido (ahi el
+    // organizador vuelve a pedir respuesta).
+    if (conf === 'PROPUESTA' && m.aceptadaLocal === true && !movida) conf = 'ACEPTADA';
     var aceptada = conf === 'ACEPTADA' && m.confirmacion !== 'ACEPTADA';
     var titulo = ev.titulo || m.title;
     // Sin fecha valida no se mueve nada: pisaria la fecha buena.
@@ -4776,6 +4788,7 @@ function _mezclarOutlook(meetings, payload, clients, deletedIds, ahoraMs) {
       return Object.assign({}, m, { location: ubic });
     }
     nuevo = Object.assign({}, m, { date: ev.fecha, startTime: ini, endTime: fin, title: titulo, confirmacion: conf });
+    if (movida && conf === 'PROPUESTA') nuevo.aceptadaLocal = false;
     if (ubicNueva) nuevo.location = ubic;
     // Solo se mueve la alarma que puso la app (o ninguna). Una sin marca es de
     // Pepe, y una APAGADA tambien es una decision suya: `enabled === false` es
@@ -5610,6 +5623,50 @@ window._rpSuprimirDuplicadas = function(reuniones, meetings) {
       return !!t && m.date === r.fecha && m.startTime === r.hora && _rpNormTitulo(m.title) === t;
     });
   });
+};
+// Lo que la tarjeta le ofrece al usuario: sin lo ya decidido ni lo pasado, y sin
+// lo que una invitacion ya cubre. Es el UNICO camino de la tarjeta hacia
+// _rpSuprimirDuplicadas: saltearlo mostraria una propuesta de una reunion que
+// el usuario ya tiene.
+window._rpPendientes = function(reuniones, data, ahoraMs) {
+  var d = data || {};
+  return window._rpSuprimirDuplicadas(window._rpFiltrar(reuniones, d.reunionesDecididas, ahoraMs), d.meetings);
+};
+// En que estado esta la lectura de reuniones. `reuniones: []` llega en varias
+// situaciones que NO son "nadie propuso nada": el worker fallo, no habia correo,
+// o es una respuesta anterior a la funcion. Solo una lectura sana y reciente y
+// vacia dice "no hay"; el resto lo dice tal cual.
+// estado: 'error' | 'incierto' | 'lista' | 'vacio'
+window._rpEstadoReuniones = function(res, ahoraMs) {
+  if (!res || res.error) return { estado: 'error', texto: 'No pude leer tus correos, así que no sé si hay reuniones propuestas.' };
+  if (!Array.isArray(res.reuniones)) return { estado: 'incierto', texto: 'El servidor todavía no entrega reuniones propuestas: no sé si hay.' };
+  if (res.reuniones.length) return { estado: 'lista', texto: '' };
+  if (res.note) return { estado: 'incierto', texto: 'No hay correos recientes para leer: no sé si hay reuniones propuestas. Abrí Outlook para que el puente lea.' };
+  var ts = res.ts ? new Date(res.ts).getTime() : NaN;
+  if (isNaN(ts)) return { estado: 'incierto', texto: 'El puente de Outlook todavía no publicó correos: no sé si hay reuniones propuestas.' };
+  if (ahoraMs - ts > 24 * 3600 * 1000) return { estado: 'incierto', texto: 'Tu correo no se lee desde hace más de un día: no sé si hay reuniones nuevas.' };
+  if (res.fallos > 0) return { estado: 'incierto', texto: 'La IA no pudo leer parte de tus correos: no sé si hay reuniones propuestas.' };
+  return { estado: 'vacio', texto: 'No hay reuniones propuestas en tus correos recientes.' };
+};
+// Una fila de reunion propuesta. `h` es React.createElement. TODO lo que viene
+// del correo (titulo, cita, remitente) entra como hijo de texto: React lo
+// escapa. Nada de esto pasa por dangerouslySetInnerHTML ni por RichContent.
+window._rpFilaReunion = function(h, r, onOk, onNo) {
+  var cuando = /^\d{4}-\d{2}-\d{2}$/.test(String(r.fecha || ''))
+    ? r.fecha.slice(8, 10) + '/' + r.fecha.slice(5, 7) + ' ' + String(r.hora || '')
+    : String(r.fecha || '') + ' ' + String(r.hora || '');
+  var btn = function(txt, color, fn) {
+    return h('button', { onClick: fn, style: { minWidth: 44, height: 44, borderRadius: 10, border: '1px solid ' + color, background: color + '22', color: color, fontSize: 18, fontWeight: 800, cursor: 'pointer', padding: '0 10px' } }, txt);
+  };
+  return h('div', { key: r.id, style: { display: 'flex', alignItems: 'flex-start', gap: 8, padding: '8px 0', borderTop: '1px solid var(--border)' } },
+    h('div', { style: { flex: 1, minWidth: 0 } },
+      h('div', { style: { fontSize: 13, fontWeight: 700, marginBottom: 2 } }, String(r.titulo || '')),
+      h('div', { style: { fontSize: 11, color: 'var(--text-dim)' } }, '📅 ' + cuando),
+      r.de ? h('div', { style: { fontSize: 11, color: 'var(--text-dim)' } }, 'De: ' + String(r.de) + (r.fechaCorreo ? ' · ' + String(r.fechaCorreo).slice(0, 10) : '')) : null,
+      r.cita ? h('div', { style: { fontSize: 10, fontStyle: 'italic', color: 'var(--text-dim)', marginTop: 4 } }, '“' + String(r.cita) + '”') : null),
+    h('div', { style: { display: 'flex', gap: 6, flexShrink: 0 } },
+      btn('✓', '#4ADE80', onOk),
+      btn('✗', '#F44336', onNo)));
 };
 // Aplica decisiones [{reunion, decision:'ok'|'no'}] sin tocar `data`: devuelve
 // { meetings, reunionesDecididas, res:{creadas, descartadas, detalle} }.
@@ -11809,6 +11866,10 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
     }, m.title), (function(){
       var ch = _chipReunion(m);
       return ch && /*#__PURE__*/React.createElement("span", {style:{display:'inline-block',marginTop:2,fontSize:10,fontWeight:700,borderRadius:5,padding:'2px 6px',color:ch.color,background:ch.fondo}}, ch.texto);
+    })(), (function(){
+      if (m.confirmacion !== 'PROPUESTA' || !m.outlookEventId || _reunionCancelada(m)) return null;
+      return /*#__PURE__*/React.createElement("button", {className:"btn btn-secondary btn-sm", style:{marginLeft:6,marginTop:2,fontSize:10}, title:"Aceptar esta invitación",
+        onClick:function(e){ e.stopPropagation(); setData(function(d){ return Object.assign({}, d, {meetings:(d.meetings||[]).map(function(x){ return x.id===m.id ? _aceptarReunion(x) : x; })}); }); }}, "\u2713 Aceptar");
     })(), /*#__PURE__*/React.createElement("div", {
       style: {
         fontSize: 11,
@@ -22574,23 +22635,36 @@ var TareasPropuestas = function TareasPropuestas(props) {
   // estado el segundo leeria la lista vieja y caeria a la misma hora (09:40).
   var alarmas = useRef([]);
   var tratadas = useRef({});
+  var tratadasR = useRef({});
   var traer = function(refrescar){
     var key = localStorage.getItem('lbp_sync_key') || '';
     if (!window.LBP_WORKER_URL || !key) { setFase(''); setErr('Configura el Worker URL en Cloud & Sync.'); return; }
     setFase('cargando'); setErr('');
-    fetch(window.LBP_WORKER_URL+'/task-proposals?key='+encodeURIComponent(key)+'&days=10'+(refrescar?'&refresh=1':''))
+    fetch(window.LBP_WORKER_URL+'/task-proposals?key='+encodeURIComponent(key)+'&days=15'+(refrescar?'&refresh=1':''))
       .then(function(r){return r.json();})
       .then(function(res){
         setFase('');
         if (!res || res.error) { setLote(null); setErr((res && res.error) || 'No pude leer el correo.'); return; }
         setLote({propuestas:res.propuestas||[], correos:res.correos||0, descartes:res.descartes||[], ts:res.ts||null,
-          analizados:res.analizados||0, recortados:res.recortados||0, fallos:res.fallos||0, tandas:res.tandas||0});
+          analizados:res.analizados||0, recortados:res.recortados||0, fallos:res.fallos||0, tandas:res.tandas||0,
+          reuniones:Array.isArray(res.reuniones)?res.reuniones:[], estadoReuniones:window._rpEstadoReuniones(res, Date.now())});
       })
       .catch(function(){ setFase(''); setLote(null); setErr('Error de red al leer el correo.'); });
   };
   useEffect(function(){ traer(false); }, []);
   var pendientes = lote ? window._tpFiltrar(lote.propuestas, data.tareasDecididas) : [];
   var descartadas = (data.tareasDecididas||[]).filter(function(x){return x && x.decision==='no';});
+  var pendientesR = lote ? window._rpPendientes(lote.reuniones, data, Date.now()) : [];
+  var decidirR = function(r, dec){
+    if (tratadasR.current[r.id]) return;
+    tratadasR.current[r.id] = true;
+    var previo = window._rpAplicar(data, [{reunion:r, decision:dec}]);
+    setData(function(prev){
+      var x = window._rpAplicar(prev, [{reunion:r, decision:dec}]);
+      return Object.assign({}, prev, {meetings:x.meetings, reunionesDecididas:x.reunionesDecididas});
+    });
+    setAviso(previo.res.detalle.join(' · '));
+  };
   var decidir = function(p, dec){
     if (tratadas.current[p.hiloId]) return;
     tratadas.current[p.hiloId] = true;
@@ -22686,6 +22760,13 @@ var TareasPropuestas = function TareasPropuestas(props) {
             btn('⭐','#F59E0B',function(){ decidir(p,'prio'); }),
             btn('✗','#F44336',function(){ decidir(p,'no'); })));
       }),
+      React.createElement('div',{style:{fontSize:11,fontWeight:700,color:'var(--purple-light)',margin:'12px 0 2px'}},'📅 Reuniones propuestas'),
+      lote && lote.estadoReuniones.estado==='lista'
+        ? (pendientesR.length===0
+            ? React.createElement('div',{style:{fontSize:12,color:'var(--text-dim)',padding:'4px 0 8px'}},'Ya decidiste, o ya tenés en tu agenda, todas las reuniones propuestas.')
+            : pendientesR.map(function(r){ return window._rpFilaReunion(React.createElement, r, function(){ decidirR(r,'ok'); }, function(){ decidirR(r,'no'); }); }))
+        : React.createElement('div',{style:lote && lote.estadoReuniones.estado==='vacio' ? {fontSize:12,color:'var(--text-dim)',padding:'4px 0 8px'} : {fontSize:11,padding:'7px 9px',borderRadius:8,background:'#F59E0B22',color:'#F59E0B',margin:'4px 0 8px'}},
+            lote ? lote.estadoReuniones.texto : ''),
       lote && lote.descartes.length ? React.createElement('details',{style:{marginTop:6}},
         React.createElement('summary',{style:{fontSize:11,color:'var(--text-dim)',cursor:'pointer'}},
           'Descartado por la validación ('+lote.descartes.length+')'),
@@ -22700,7 +22781,7 @@ var TareasPropuestas = function TareasPropuestas(props) {
     React.createElement('div',{onClick:function(){ setAbierto(function(v){return !v;}); },style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 14px',cursor:'pointer'}},
       React.createElement('div',{style:{display:'flex',alignItems:'center',gap:8}},
         React.createElement('span',{style:{fontSize:13,fontWeight:700,color:'var(--purple-light)'}},'🗂 Las tareas propuestas de la semana'),
-        pendientes.length>0 ? React.createElement('span',{style:{fontSize:10,fontWeight:700,background:'#F59E0B',color:'#000',borderRadius:10,padding:'1px 6px'}},pendientes.length) : null,
+        (pendientes.length+pendientesR.length)>0 ? React.createElement('span',{style:{fontSize:10,fontWeight:700,background:'#F59E0B',color:'#000',borderRadius:10,padding:'1px 6px'}},pendientes.length+pendientesR.length) : null,
         viejo ? React.createElement('span',{style:{fontSize:10,color:'#F59E0B'}},'⚠') : null),
       React.createElement('span',{style:{fontSize:12,opacity:.6}},abierto?'▲':'▼')),
     abierto ? React.createElement('div',{style:{padding:'0 14px 14px'}},cuerpo) : null);

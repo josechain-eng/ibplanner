@@ -132,3 +132,170 @@ test('un puente que nunca publico (ts null) no dice «Sin novedades»', () => {
   const plano = bloque.replace(/\n\s*/g, ' ');
   assert.ok(plano.indexOf('sinPuente ?') < plano.indexOf("'Sin novedades:"), 'la rama de ts null debe ir antes de «Sin novedades»');
 });
+
+// ── Task 8: la seccion de reuniones propuestas y aceptar una invitacion ──────
+// Las funciones no se reimplementan: se cortan del HTML y se ejecutan.
+function cuerpoDe(i) {
+  let nivel = 0;
+  for (let j = html.indexOf('{', i); j < html.length; j++) {
+    if (html[j] === '{') nivel++;
+    else if (html[j] === '}' && --nivel === 0) return html.slice(i, j + 1);
+  }
+  assert.fail('no cierra');
+}
+const fuenteFn = (n) => { const i = html.indexOf('function ' + n + '('); assert.ok(i > 0, 'no encuentro function ' + n); return cuerpoDe(i); };
+const fuenteWin = (n) => { const i = html.indexOf('window.' + n + ' = function'); assert.ok(i > 0, 'no encuentro window.' + n); return cuerpoDe(i) + ';\n'; };
+const cod = new Function('var window = {};\n' +
+  ['_rpNormTitulo', '_reunionCancelada', '_chipReunion', '_aceptarReunion', '_fechaLocal', '_esDiaEntero'].map(fuenteFn).join('\n') + '\n' +
+  ['_tpPodarDecididas', '_rpFiltrar', '_rpSuprimirDuplicadas', '_rpPendientes', '_rpEstadoReuniones', '_rpFilaReunion'].map(fuenteWin).join('\n') +
+  '\nreturn {window:window,_chipReunion:_chipReunion,_aceptarReunion:_aceptarReunion};')();
+const { _chipReunion, _aceptarReunion } = cod;
+const { _rpFiltrar, _rpPendientes, _rpEstadoReuniones, _rpFilaReunion } = cod.window;
+
+const AHORA = new Date('2026-12-16T10:00:00Z').getTime();
+const OK = { ts: new Date(AHORA - 3600e3).toISOString(), correos: 12, fallos: 0, propuestas: [], reuniones: [] };
+const REU = { id: 'h1:2099-01-05:16:00', hiloId: 'h1', titulo: 'Revision del pedido', fecha: '2099-01-05', hora: '16:00',
+  enlace: '', cita: 'nos vemos el lunes a las 4', de: 'Ana', fechaCorreo: '2026-12-15T09:00:00' };
+
+test('la tarjeta pide quince dias de correo', () => {
+  assert.match(bloque, /task-proposals\?key=.{0,40}days=15/);
+});
+
+test('la tarjeta no se rompe si el worker todavia no manda reuniones', () => {
+  const sinClave = { ts: OK.ts, correos: 3, propuestas: [] };
+  assert.deepEqual(_rpFiltrar(sinClave.reuniones || [], [], AHORA), []);
+  // ... y tampoco lo toma por "no hay": es un estado aparte
+  assert.equal(_rpEstadoReuniones(sinClave, AHORA).estado, 'incierto');
+});
+
+test('una reunion que vino por invitacion se puede aceptar', () => {
+  assert.equal(_aceptarReunion({ confirmacion: 'PROPUESTA', outlookEventId: 'u1' }).confirmacion, 'ACEPTADA');
+});
+
+test('aceptar no muta la reunion original ni toca el resto de sus campos', () => {
+  const m = { id: 'x', title: 'T', confirmacion: 'PROPUESTA', outlookEventId: 'u1' };
+  const a = _aceptarReunion(m);
+  assert.equal(m.confirmacion, 'PROPUESTA');
+  assert.equal(a.title, 'T'); assert.equal(a.outlookEventId, 'u1'); assert.equal(a.id, 'x');
+});
+
+test('el chip de una reunion aceptada ya no dice propuesta', () => {
+  assert.equal(_chipReunion({ confirmacion: 'ACEPTADA' }).texto, 'Aceptada');
+  assert.equal(_chipReunion({ confirmacion: 'PROPUESTA' }).texto, 'Propuesta');
+});
+
+// ── vacio, incierto y error se ven distintos ──
+test('un error NUNCA es "no hay reuniones", aunque traiga reuniones: []', () => {
+  const e = _rpEstadoReuniones({ error: 'Falta el secreto', propuestas: [], reuniones: [] }, AHORA);
+  assert.equal(e.estado, 'error');
+  assert.doesNotMatch(e.texto, /no hay reuniones|sin reuniones/i);
+});
+test('sin respuesta tambien es error', () => {
+  assert.equal(_rpEstadoReuniones(null, AHORA).estado, 'error');
+});
+test('control: una lectura sana y vacia SI dice que no hay reuniones', () => {
+  const e = _rpEstadoReuniones(OK, AHORA);
+  assert.equal(e.estado, 'vacio');
+  assert.match(e.texto, /no hay reuniones/i);
+});
+test('sin correos en la ventana (note) no es "no hay reuniones"', () => {
+  const e = _rpEstadoReuniones(Object.assign({}, OK, { analizados: 0, note: 'Sin correos en la ventana. Abri Outlook y corre el puente.' }), AHORA);
+  assert.equal(e.estado, 'incierto');
+  assert.doesNotMatch(e.texto, /^no hay reuniones/i);
+});
+test('un puente que nunca publico (sin ts) no es "no hay reuniones"', () => {
+  assert.equal(_rpEstadoReuniones(Object.assign({}, OK, { ts: null }), AHORA).estado, 'incierto');
+});
+test('una lectura de hace mas de un dia no es "no hay reuniones"', () => {
+  assert.equal(_rpEstadoReuniones(Object.assign({}, OK, { ts: new Date(AHORA - 30 * 3600e3).toISOString() }), AHORA).estado, 'incierto');
+});
+test('una tanda de la IA caida no es "no hay reuniones"', () => {
+  assert.equal(_rpEstadoReuniones(Object.assign({}, OK, { fallos: 1, tandas: 6 }), AHORA).estado, 'incierto');
+});
+test('con reuniones, es una lista', () => {
+  assert.equal(_rpEstadoReuniones(Object.assign({}, OK, { reuniones: [REU] }), AHORA).estado, 'lista');
+});
+
+// ── la supresion de duplicados esta cableada ──
+test('una propuesta que una invitacion ya cubre no se le ofrece al usuario', () => {
+  const invitacion = { id: 'outlook_u1', outlookEventId: 'u1', title: 'Revision del pedido', date: '2099-01-05', startTime: '16:00' };
+  assert.deepEqual(_rpPendientes([REU], { meetings: [invitacion], reunionesDecididas: [] }, AHORA), []);
+  // control: sin la invitacion, la misma propuesta si se muestra
+  assert.equal(_rpPendientes([REU], { meetings: [], reunionesDecididas: [] }, AHORA).length, 1);
+});
+test('la tarjeta saca sus pendientes por _rpPendientes (que suprime duplicadas)', () => {
+  assert.match(bloque, /_rpPendientes\(/);
+  assert.match(fuenteWin('_rpPendientes'), /_rpSuprimirDuplicadas\(/);
+  assert.match(fuenteWin('_rpPendientes'), /_rpFiltrar\(/);
+});
+test('una propuesta ya decidida tampoco se muestra', () => {
+  assert.deepEqual(_rpPendientes([REU], { meetings: [], reunionesDecididas: [{ id: REU.id, decision: 'no', ts: 1 }] }, AHORA), []);
+});
+
+// ── el texto del correo se pinta como texto ──
+const HOSTIL = '<img src=x onerror=alert(1)>';
+function arbol(r) {
+  const nodos = [];
+  const h = (tipo, props, ...hijos) => { const n = { tipo, props: props || {}, hijos }; nodos.push(n); return n; };
+  _rpFilaReunion(h, r, () => {}, () => {});
+  return nodos;
+}
+test('el texto hostil del correo llega como hijo de texto, nunca como HTML', () => {
+  const nodos = arbol(Object.assign({}, REU, { titulo: HOSTIL, cita: HOSTIL, de: HOSTIL }));
+  const textos = nodos.flatMap(n => n.hijos).filter(x => typeof x === 'string');
+  assert.ok(textos.some(t => t.includes(HOSTIL)), 'el titulo/cita deben aparecer como texto');
+  for (const n of nodos) {
+    assert.ok(!('dangerouslySetInnerHTML' in n.props), 'dangerouslySetInnerHTML en ' + n.tipo);
+    assert.ok(!('innerHTML' in n.props), 'innerHTML en ' + n.tipo);
+    for (const v of Object.values(n.props)) {
+      if (typeof v === 'string') assert.ok(!v.includes('<img'), 'texto del correo metido en un prop');
+    }
+  }
+});
+test('la seccion de reuniones no usa dangerouslySetInnerHTML ni innerHTML', () => {
+  const trozo = bloque + fuenteWin('_rpFilaReunion') + fuenteWin('_rpEstadoReuniones') + fuenteWin('_rpPendientes');
+  assert.ok(!/dangerouslySetInnerHTML|innerHTML|RichContent/.test(trozo));
+});
+test('cada fila de reunion tiene su ✓ y su ✗', () => {
+  const nodos = arbol(REU);
+  const botones = nodos.filter(n => n.tipo === 'button').map(n => n.hijos[0]);
+  assert.deepEqual(botones.sort(), ['✓', '✗']);
+  assert.ok(nodos.some(n => n.hijos.some(x => typeof x === 'string' && x.includes('nos vemos el lunes a las 4'))), 'falta la cita');
+});
+
+// ── la invitacion aceptada en la app no vuelve a Propuesta ──
+test('el boton de aceptar una invitacion existe en la lista de reuniones', () => {
+  assert.match(html, /_aceptarReunion\(x\)/);
+});
+
+test('una invitacion aceptada en la app sigue aceptada cuando Outlook vuelve a leerse', () => {
+  const alias = cuerpoDe(html.indexOf('window._LBP_CLIENT_ALIASES = {'));
+  const detect = cuerpoDe(html.indexOf('window._detectClientId = function'));
+  const nombres = ['defaultAlarm', '_fechaLocal', '_esDiaEntero', '_alarmaReunionGcal', '_clienteDeOrganizador',
+    '_reunionDeOutlook', '_rpNormTitulo', '_idReunionOutlook', '_mezclarOutlook'];
+  const { _mezclarOutlook, _reunionDeOutlook } = new Function('var window = {};\n' + alias + ';\n' + detect + ';\n' +
+    nombres.map(fuenteFn).join('\n') + '\nreturn {' + nombres.join(',') + '};')();
+  const hoy = new Date(); hoy.setHours(9, 0, 0, 0);
+  const f = new Date(hoy); f.setDate(f.getDate() + 3);
+  const fecha = f.getFullYear() + '-' + String(f.getMonth() + 1).padStart(2, '0') + '-' + String(f.getDate()).padStart(2, '0');
+  const ev = { uid: 'UID' + 'A'.repeat(40), titulo: 'Reunion Mensual', fecha, inicio: '16:00', fin: '16:30', diaEntero: false,
+    organizador: 'org', estado: 'PROPUESTA', otrosUids: [] };
+  const pay = (e) => ({ ts: '2026-12-16T12:00:00', completa: true, eventos: [e] });
+  const base = _reunionDeOutlook(ev, [], hoy.getTime());
+  const mia = _aceptarReunion(base);
+  // Outlook sigue diciendo PROPUESTA: la aceptacion de Pepe se queda
+  assert.equal(_mezclarOutlook([mia], pay(ev), [], {}, hoy.getTime()).meetings[0].confirmacion, 'ACEPTADA');
+  // control: sin haberla aceptado, la misma lectura la deja en PROPUESTA
+  assert.equal(_mezclarOutlook([base], pay(ev), [], {}, hoy.getTime()).meetings[0].confirmacion, 'PROPUESTA');
+  // si el organizador la mueve, vuelve a pedir respuesta
+  const movida = _mezclarOutlook([mia], pay(Object.assign({}, ev, { inicio: '17:00', fin: '17:30' })), [], {}, hoy.getTime()).meetings[0];
+  assert.equal(movida.confirmacion, 'PROPUESTA');
+  assert.equal(movida.aceptadaLocal, false);
+});
+
+test('la tarjeta pinta las filas con _rpFilaReunion, decide con _rpAplicar y dice el estado de la lectura', () => {
+  assert.match(bloque, /_rpFilaReunion\(React\.createElement/);
+  assert.match(bloque, /_rpAplicar\(/);
+  assert.match(bloque, /estadoReuniones\.texto/);
+  assert.match(bloque, /meetings:x\.meetings,\s*reunionesDecididas:x\.reunionesDecididas/);
+});
