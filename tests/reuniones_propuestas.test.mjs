@@ -1,0 +1,149 @@
+process.env.TZ = 'UTC';
+// La app recuerda las decisiones sobre reuniones propuestas desde el correo.
+// Las funciones no se leen como texto: se extraen del HTML y se ejecutan.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const raiz = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const html = fs.readFileSync(path.join(raiz, 'LifeBusinessPlanner2026.html'), 'utf8');
+
+function cuerpo(i) {
+  let nivel = 0;
+  for (let j = html.indexOf('{', i); j < html.length; j++) {
+    if (html[j] === '{') nivel++;
+    else if (html[j] === '}' && --nivel === 0) return html.slice(i, j + 1);
+  }
+  assert.fail('no cierra');
+}
+function fuente(nombre) {
+  const i = html.indexOf('function ' + nombre + '(');
+  assert.ok(i > 0, 'no encuentro function ' + nombre);
+  return cuerpo(i);
+}
+function fuenteWindow(nombre) {
+  const i = html.indexOf('window.' + nombre + ' = function');
+  assert.ok(i > 0, 'no encuentro window.' + nombre);
+  return cuerpo(i) + ';\n';
+}
+function corte(ini, fin) {
+  const i = html.indexOf(ini);
+  assert.ok(i > 0, 'no encuentro ' + ini);
+  return html.slice(i, html.indexOf(fin, i) + fin.length);
+}
+
+const detect = cuerpo(html.indexOf('window._detectClientId = function'));
+const alias = cuerpo(html.indexOf('window._LBP_CLIENT_ALIASES = {'));
+const prologo = 'var window = {};\n' + alias + ';\n' + detect + ';\n';
+const f = new Function(prologo + ['uid', '_fechaLocal', '_clienteDeOrganizador'].map(fuente).join('\n') + '\n' +
+  ['_tpPodarDecididas', '_rpFiltrar', '_rpAplicar'].map(fuenteWindow).join('\n') + '\nreturn window;')();
+const { _rpFiltrar, _rpAplicar } = f;
+
+const AHORA = new Date('2026-12-16T10:00:00-04:00').getTime();
+const PROPUESTA = { id: 'h1:2026-12-16:11:00', hiloId: 'h1', titulo: 'Revision del pedido',
+  fecha: '2026-12-16', hora: '11:00', enlace: 'https://meet.example/abc',
+  cita: 'nos vemos hoy a las 11', de: 'Ana <ana@example.com>', fechaCorreo: '2026-12-15' };
+const DATOS = { meetings: [{ id: 'm0', title: 'previa' }], clients: [], reunionesDecididas: [] };
+
+test('una reunion decidida no vuelve a proponerse', () => {
+  assert.deepEqual(_rpFiltrar([{ id: 'h1:2026-12-16:11:00' }],
+    [{ id: 'h1:2026-12-16:11:00', decision: 'no' }], AHORA), []);
+});
+test('revocada vuelve a estar pendiente', () => {
+  assert.equal(_rpFiltrar([{ id: 'h1:2026-12-16:11:00' }],
+    [{ id: 'h1:2026-12-16:11:00', decision: 'revocada' }], AHORA).length, 1);
+});
+test('la misma reunion movida de fecha se propone de nuevo', () => {
+  assert.equal(_rpFiltrar([{ id: 'h1:2026-12-16:11:00' }],
+    [{ id: 'h1:2026-12-04:11:00', decision: 'ok' }], AHORA).length, 1);
+});
+test('una reunion cuya hora ya paso no se muestra', () => {
+  assert.deepEqual(_rpFiltrar([{ id: 'h1:2026-12-16:08:00', fecha: '2026-12-16', hora: '08:00' }], [], AHORA), []);
+});
+test('una reunion futura sin decision se muestra', () => {
+  // con TZ=UTC, AHORA son las 14:00 locales: las 16:00 siguen por venir
+  assert.equal(_rpFiltrar([{ id: 'h1:2026-12-16:16:00', fecha: '2026-12-16', hora: '16:00' }], [], AHORA).length, 1);
+});
+test('el tilde crea la reunion con confirmacion, para que herede la escalera', () => {
+  const r = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.equal(r.meetings.at(-1).confirmacion, 'PROPUESTA');
+  assert.equal(r.meetings.at(-1).alarm, undefined);
+});
+test('la reunion creada guarda el id de la propuesta', () => {
+  const r = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.equal(r.meetings.at(-1).rpId, PROPUESTA.id);
+});
+test('la reunion creada no se confunde con una de invitacion: sin outlookEventId, con su fecha y hora', () => {
+  const m = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]).meetings.at(-1);
+  assert.equal(m.outlookEventId, undefined);
+  assert.equal(m.date, '2026-12-16');
+  assert.equal(m.startTime, '11:00');
+  assert.equal(m.status, 'SCHEDULED');
+});
+test('el tilde registra la decision, y repetirlo no duplica la reunion', () => {
+  const r = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.deepEqual(r.reunionesDecididas.map(x => [x.id, x.decision]), [[PROPUESTA.id, 'ok']]);
+  const otra = _rpAplicar({ meetings: r.meetings, clients: [], reunionesDecididas: r.reunionesDecididas },
+    [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.equal(otra.meetings.length, r.meetings.length);
+  assert.equal(otra.res.creadas, 0);
+});
+test('la cruz descarta sin crear nada', () => {
+  const r = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'no' }]);
+  assert.equal(r.meetings.length, DATOS.meetings.length);
+  assert.equal(r.res.descartadas, 1);
+  assert.equal(r.reunionesDecididas[0].decision, 'no');
+});
+test('sobre una decision revocada el tilde crea y reemplaza la entrada', () => {
+  const d = Object.assign({}, DATOS, { reunionesDecididas: [{ id: PROPUESTA.id, decision: 'revocada', ts: Date.now() - 1000 }] });
+  const r = _rpAplicar(d, [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.equal(r.res.creadas, 1);
+  assert.equal(r.reunionesDecididas.filter(x => x.id === PROPUESTA.id).length, 1);
+  assert.equal(r.reunionesDecididas[0].decision, 'ok');
+});
+test('aplicar no toca los arrays de entrada', () => {
+  _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.equal(DATOS.meetings.length, 1);
+  assert.equal(DATOS.reunionesDecididas.length, 0);
+});
+
+// ---- La trampa de la sincronizacion ----
+// Una clave fuera de _SYNC_LISTS no se combina por item: gana ENTERA la lista del
+// lado con la marca mas nueva. Aca se ejecuta la mezcla REAL de la app.
+function montarMezcla(listas) {
+  const store = {};
+  const pro = 'var localStorage = { getItem: function(k){ return k in store ? store[k] : null; } };\nvar window = win;\n';
+  const src = listas + '\n' + corte('window._pruneTombstones = function', '\n  };\n') + corte('window._mergeTombstones = function', '\n  };\n') +
+    corte('window._tombstonesCambiaron = function', '\n  };\n') + '\n' + fuente('_itemsContentDiffer') + '\n' + corte('function _mergeCloudData(local, cloud) {', '\n  }\n');
+  const { _mergeCloudData } = new Function('store', 'win', pro + src + '\nreturn {_mergeCloudData: _mergeCloudData};')(store, {});
+  let t = 5000;
+  // la nube es la mas nueva (el caso que borra al otro lado)
+  return (local, cloud) => { t++; store.lbp_last_save = String(t - 1); return _mergeCloudData(local, Object.assign({}, cloud, { _cloudSaveTime: t })); };
+}
+const LISTAS = corte('var _SYNC_LISTS = [', '];');
+const dec = (id, decision) => ({ id, decision, ts: Date.now() });
+
+test('reunionesDecididas esta en _SYNC_LISTS', () => {
+  assert.ok(/'reunionesDecididas'/.test(LISTAS));
+});
+test('una decision tomada en el celular sobrevive a la mezcla con la Mac', () => {
+  const mezclar = montarMezcla(LISTAS);
+  const celular = { reunionesDecididas: [dec('h1:2026-12-16:11:00', 'no')] };
+  const mac = { reunionesDecididas: [dec('h2:2026-12-17:09:00', 'ok')] };
+  // la nube (Mac, mas nueva) llega a mezclarse con lo local del celular
+  const r = mezclar(celular, mac);
+  const ids = r.reunionesDecididas.map(x => x.id).sort();
+  assert.deepEqual(ids, ['h1:2026-12-16:11:00', 'h2:2026-12-17:09:00']);
+  // y la que decidio el celular sigue filtrando la propuesta
+  assert.deepEqual(_rpFiltrar([{ id: 'h1:2026-12-16:11:00' }], r.reunionesDecididas, AHORA), []);
+});
+test('control: sin la clave en _SYNC_LISTS la decision del celular SI se pierde', () => {
+  const sin = LISTAS.replace("'reunionesDecididas'", "'__otra'");
+  assert.notEqual(sin, LISTAS, 'el control no cambio nada');
+  const mezclar = montarMezcla(sin);
+  const r = mezclar({ reunionesDecididas: [dec('h1:2026-12-16:11:00', 'no')] },
+                    { reunionesDecididas: [dec('h2:2026-12-17:09:00', 'ok')] });
+  assert.ok(!r.reunionesDecididas.some(x => x.id === 'h1:2026-12-16:11:00'));
+});

@@ -1239,6 +1239,12 @@
     'imports',
     // tareasDecididas: lista de objetos con `id` (el hiloId), la condicion que el merge exige.
     'tareasDecididas',
+    // reunionesDecididas: decisiones sobre reuniones propuestas desde el correo,
+    // {id, decision:'ok'|'no'|'revocada', ts}. DEBE estar aca: una clave fuera de
+    // esta lista no se combina por item y la decision tomada en el celular la borra
+    // la Mac (o al reves), con lo que la propuesta descartada volveria. Sin lapidas,
+    // mismo motivo que tareasDecididas.
+    'reunionesDecididas',
     // mktDecididas: decisiones de la tarjeta de propuestas de marketing (v5.73), lista con `id`.
     'mktDecididas',
     // asisDecididos: las decisiones por item del asistente ({id, decision, ts}).
@@ -5509,6 +5515,72 @@ window._tpAplicar = function(data, decisiones, extra) {
     res.detalle.push('Creada' + (esPrio ? ' como prioritaria' : '') + ': ' + p.titulo + ' (' + dueDate + ' ' + datetime.slice(11) + ')');
   });
   return { tasks: tasks, tareasDecididas: window._tpPodarDecididas(decididas), res: res };
+};
+// Reuniones propuestas desde el PROSA de un correo (no desde una invitacion):
+// son propuestas, no hechos. Aca viven solo las decisiones y la creacion; lo que
+// llega por invitacion (inicio/fin/uid -> outlookEventId) es otra estructura y
+// nunca se mezcla con esta.
+// El id de la propuesta ya lleva hilo+fecha+hora, asi que la MISMA reunion movida
+// de fecha es otro id y se propone de nuevo. Sin marcas de borrado: deshacer escribe
+// 'revocada' (igual que tareasDecididas): con lapida la decision siguiente sobre ese
+// id se perdia 30 dias y el segundo tilde duplicaba.
+// Saca las ya decididas (salvo 'revocada') y las cuya hora ya paso (hora LOCAL).
+window._rpFiltrar = function(reuniones, decididas, ahoraMs) {
+  var ya = {};
+  (decididas || []).forEach(function(x) { if (x && x.id && x.decision !== 'revocada') ya[x.id] = true; });
+  return (reuniones || []).filter(function(r) {
+    if (!r || ya[r.id]) return false;
+    if (r.fecha && r.hora) {
+      var t = new Date(r.fecha + 'T' + r.hora + ':00').getTime();
+      if (!isNaN(t) && t <= ahoraMs) return false;
+    }
+    return true;
+  });
+};
+// Aplica decisiones [{reunion, decision:'ok'|'no'}] sin tocar `data`: devuelve
+// { meetings, reunionesDecididas, res:{creadas, descartadas, detalle} }.
+// La reunion creada lleva `confirmacion:'PROPUESTA'` y NO lleva `alarm`:
+// _alarmaReunionGcal le pone sola la escalera 60/30/15/5, y un `alarm` propio la
+// apagaria (esa funcion se aparta si la reunion ya trae alarma). `rpId` guarda el
+// id de la propuesta para que una invitacion tardia la actualice y no la duplique.
+window._rpAplicar = function(data, decisiones) {
+  var meetings = ((data && data.meetings) || []).slice();
+  var decididas = ((data && data.reunionesDecididas) || []).slice();
+  var res = { creadas: 0, descartadas: 0, detalle: [] };
+  (decisiones || []).forEach(function(x) {
+    var r = x && x.reunion;
+    if (!r || !r.id) return;
+    if (decididas.some(function(d) { return d.id === r.id && d.decision !== 'revocada'; })) {
+      res.detalle.push('Ya decidida: ' + r.titulo);
+      return;
+    }
+    decididas = decididas.filter(function(d) { return d.id !== r.id; });
+    var ts = Date.now();
+    if (x.decision === 'no') {
+      decididas.push({ id: r.id, decision: 'no', ts: ts });
+      res.descartadas++;
+      res.detalle.push('Descartada: ' + r.titulo);
+      return;
+    }
+    if (x.decision !== 'ok') return;
+    var cli = _clienteDeOrganizador(r.de, (data && data.clients) || []);
+    meetings.push({
+      id: uid(), rpId: r.id,
+      title: r.titulo || '(Sin título)',
+      date: r.fecha, startTime: r.hora, endTime: r.hora,
+      location: r.enlace || '',
+      notes: (r.cita ? r.cita + ' ' : '') + (r.de ? 'De: ' + r.de : ''),
+      agenda: '', status: 'SCHEDULED',
+      isOnline: !!r.enlace,
+      createdAt: new Date(ts).toISOString(),
+      fromGcal: false, confirmacion: 'PROPUESTA',
+      clientId: cli ? cli.id : '', clientName: cli ? cli.name : ''
+    });
+    decididas.push({ id: r.id, decision: 'ok', ts: ts });
+    res.creadas++;
+    res.detalle.push('Creada: ' + r.titulo + ' (' + r.fecha + ' ' + r.hora + ')');
+  });
+  return { meetings: meetings, reunionesDecididas: window._tpPodarDecididas(decididas), res: res };
 };
 var tomorrowStr = function tomorrowStr() {
   var d = new Date(); d.setDate(d.getDate() + 1);
