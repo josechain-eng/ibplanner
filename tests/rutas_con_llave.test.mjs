@@ -202,3 +202,62 @@ test('en el fuente de la app, NINGUNA llamada a /transcribe va sin clave', async
   assert.ok(llamadas.length >= 5, 'deben seguir estando las llamadas (hay ' + llamadas.length + ')');
   for (const l of llamadas) assert.ok(l.includes('key='), 'esta llamada va sin clave: ' + l.slice(0, 60));
 });
+
+// ── POST /chat ─────────────────────────────────────────────────────────────
+// Quien llamaba ponia messages Y systemPrompt enteros, y pagaba Pepe.
+
+async function chatear(kv, ruta, cuerpo) {
+  const w = await cargarWorker();
+  const original = globalThis.fetch;
+  let salidas = 0;
+  globalThis.fetch = async () => {
+    salidas++;
+    return new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }), { status: 200 });
+  };
+  try {
+    const r = await w.fetch(new Request('https://x' + ruta, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(cuerpo || { messages: [{ role: 'user', content: 'hola' }] }),
+    }), envFalso({ LBP_KV: kv }));
+    return { status: r.status, txt: await r.text(), salidas };
+  } finally { globalThis.fetch = original; }
+}
+
+test('POST /chat sin clave no gasta un token', async () => {
+  const r = await chatear(mundo(), '/chat');
+  assert.equal(r.status, 400);
+  assert.equal(r.salidas, 0, 'rechazar no puede costar una llamada a Anthropic');
+});
+
+test('POST /chat con clave inventada no gasta un token', async () => {
+  const r = await chatear(mundo(), '/chat?key=lbp_inventada');
+  assert.equal(r.status, 401);
+  assert.equal(r.salidas, 0, 'rechazar no puede costar una llamada a Anthropic');
+});
+
+test('POST /chat con la clave real sigue respondiendo', async () => {
+  const r = await chatear(mundo(), '/chat?key=' + CLAVE);
+  assert.equal(r.status, 200);
+  assert.equal(r.salidas, 1, 'el dueno sigue teniendo su asistente');
+});
+
+// 29 llamadas editadas a mano serian 29 oportunidades de olvidarse una.
+// Esta prueba las cuenta en el fuente: la que quede sin clave, falla aca.
+test('en el fuente de la app, NINGUNA de las llamadas a /chat va sin clave', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const html = fs.readFileSync(path.join(import.meta.dirname, '..', 'LifeBusinessPlanner2026.html'), 'utf8');
+  const sinClave = (html.match(/LBP_WORKER_URL\s*\+\s*'\/chat'/g) || []).length;
+  const conClave = (html.match(/LBP_WORKER_URL\s*\+\s*'\/chat\?key='/g) || []).length;
+  assert.equal(sinClave, 0, 'quedaron ' + sinClave + ' llamadas a /chat sin clave');
+  assert.ok(conClave >= 29, 'deben seguir estando las 29 llamadas (hay ' + conClave + ')');
+});
+
+test('el accesor de la clave existe y no explota si no hay localStorage', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const html = fs.readFileSync(path.join(import.meta.dirname, '..', 'LifeBusinessPlanner2026.html'), 'utf8');
+  assert.ok(html.includes('window._lbpSK = function'), 'debe existir el accesor');
+  const cuerpo = html.slice(html.indexOf('window._lbpSK = function'), html.indexOf('window._lbpSK = function') + 220);
+  assert.ok(/catch\s*\(e\)\s*\{\s*return\s*'';/.test(cuerpo), 'si localStorage falla debe devolver vacio, no romper');
+});

@@ -19,13 +19,23 @@ async function cargar() {
   finally { fs.unlinkSync(tmp); }
 }
 
-const pedir = () => new Request('https://x/chat', {
+// Desde la auditoria del 16-dic-2026 /chat pide clave. Lo que estas pruebas
+// vigilan pasa DESPUES de autenticar, asi que el pedido va con una clave real
+// y las afirmaciones quedan exactamente igual.
+const CLAVE = 'lbp_clave_de_prueba';
+const pedir = () => new Request('https://x/chat?key=' + CLAVE, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ messages: [{ role: 'user', content: 'hola' }] }),
 });
 
-const ENV = { ANTHROPIC_API_KEY: 'sk-test', LBP_KV: { get: async () => null, put: async () => {} } };
+const KV = {
+  get: async () => null,
+  put: async () => {},
+  // _syncKeyValida pregunta por data:<clave> con list()
+  list: async (o) => ({ keys: (o && o.prefix === 'data:' + CLAVE) ? [{ name: 'data:' + CLAVE }] : [], list_complete: true }),
+};
+const ENV = { ANTHROPIC_API_KEY: 'sk-test', LBP_KV: KV };
 
 async function conApiQueFalla(status, cuerpo, fn) {
   const real = globalThis.fetch;
@@ -44,9 +54,9 @@ test('/chat dice por que fallo la API, no devuelve vacio mudo', async () => {
   assert.match(b.error, /credit balance/i, 'el texto de la API, no una frase generica');
 });
 
-test('/chat sin clave sigue avisando como antes', async () => {
+test('/chat sin ANTHROPIC_API_KEY sigue avisando como antes', async () => {
   const w = await cargar();
-  const r = await w.fetch(pedir(), { LBP_KV: ENV.LBP_KV });
+  const r = await w.fetch(pedir(), { LBP_KV: KV });
   assert.equal(r.status, 500);
   assert.match((await r.json()).error, /ANTHROPIC_API_KEY/);
 });

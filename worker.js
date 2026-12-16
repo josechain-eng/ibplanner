@@ -1236,6 +1236,12 @@ async function handleRequest(request, env) {
     }
 
     if (p === '/chat' && request.method === 'POST') {
+      // Quien llamaba ponia messages Y systemPrompt enteros, y la cuenta iba a
+      // la API de Anthropic con Opus 5, sin tope. Se comprueba la clave antes
+      // de leer el cuerpo y antes de llamar al modelo. Auditoria 16-dic-2026.
+      const cKey = url.searchParams.get('key') || '';
+      if (!cKey) return json({ error: 'missing key' }, 400);
+      if (!(await _syncKeyValida(env, cKey))) return json({ error: 'invalid key' }, 401);
       const apiKey = env.ANTHROPIC_API_KEY;
       if (!apiKey) return json({ error: 'ANTHROPIC_API_KEY not set.' }, 500);
       const { messages, systemPrompt, area } = await request.json();
