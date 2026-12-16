@@ -1535,8 +1535,13 @@ M\u00e1ximo 6 items por lista. S\u00e9 conciso y espec\u00edfico.`;
     }
 
     // GET /briefing  \u2192  daily briefing summary (tasks, projects, meetings, alarms)
-    // No syncKey needed \u2014 reads registry and picks freshest data blob.
+    // PIDE key: devuelve tareas, proyectos, reuniones y habitos reales. Antes no
+    // la pedia y elegia sola el blob mas fresco del registro, asi que entregaba
+    // los datos a quien supiera la direccion del worker. Auditoria 16-dic-2026.
     if (p === '/briefing' && request.method === 'GET') {
+      const bKey = url.searchParams.get('key') || '';
+      if (!bKey) return json({ error: 'missing key' }, 400);
+      if (!(await _syncKeyValida(env, bKey))) return json({ error: 'invalid key' }, 401);
       const now = Date.now();
       const registry = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]');
       if (!registry.length) return json({ error: 'no registry found \u2014 open the app first' }, 404);
