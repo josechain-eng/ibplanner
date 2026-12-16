@@ -266,7 +266,7 @@ Expected: FAIL, `NameError: name 'payload_de_corrida' is not defined`
 
 - [ ] **Step 3: Reescribir `correr_reuniones` sobre `payload_de_corrida`**
 
-Lee con `leer_correo`, carga el acumulado, arma el payload, lo guarda y publica. Si `cargar_acumulado` devuelve `None`, publica `completa: False` y **no guarda nada**. Mantiene el reloj `REUNIONES_CADA` de una hora. La primera vez, el acumulado se siembra con las reuniones futuras que la app ya tiene, para que las importadas de `Calendario_Outlook` queden quietas.
+Lee con `leer_correo`, carga el acumulado, arma el payload, lo guarda y publica. Si `cargar_acumulado` devuelve `None`, publica `completa: False` y **no guarda nada**. Mantiene el reloj `REUNIONES_CADA` de una hora. **El acumulado NO se siembra**: medido el 16-dic-2026 contra los datos reales de la app, hay 7 reuniones con `outlookEventId` y las 7 son pasadas, 0 futuras. `_mezclarOutlook` solo cancela una reunion si `m.date >= hoy`, asi que un acumulado que arranca vacio no puede cancelar nada. La primera corrida escribe el estado con lo que ella misma leyo.
 
 - [ ] **Step 4: Correr y verificar que pasan**
 
@@ -280,7 +280,7 @@ sigue describiendo algo vivo, se conserva y el total sube.
 - [ ] **Step 5: Verificar en seco contra el correo real**
 
 Run: `TZ=UTC /usr/bin/python3 ventura_bridge.py --dry-run --forzar-reuniones`
-Expected: imprime el payload sin publicarlo. El acumulado trae las reuniones futuras que la app ya conoce y 0 invitaciones nuevas — medido el 16-dic: no hay ningún `.ics` en la ventana.
+Expected: imprime el payload sin publicarlo. El acumulado trae lo que diga el propio correo y 0 invitaciones nuevas — medido el 16-dic: no hay ningún `.ics` en la ventana.
 
 - [ ] **Step 6: Commit**
 
