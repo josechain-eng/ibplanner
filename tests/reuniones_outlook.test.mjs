@@ -27,7 +27,7 @@ const detect = cuerpo(html.indexOf('window._detectClientId = function'));
 const alias = cuerpo(html.indexOf('window._LBP_CLIENT_ALIASES = {'));
 const prologo = 'var window = {};\n' + alias + ';\n' + detect + ';\n';
 const nombres = ['defaultAlarm', '_fechaLocal', '_esDiaEntero', '_alarmaReunionGcal',
-  '_clienteDeOrganizador', '_reunionDeOutlook', '_rpNormTitulo', '_mezclarOutlook'];
+  '_clienteDeOrganizador', '_reunionDeOutlook', '_rpNormTitulo', '_idReunionOutlook', '_mezclarOutlook'];
 const { _alarmaReunionGcal, _clienteDeOrganizador, _reunionDeOutlook, _mezclarOutlook } =
   new Function(prologo + nombres.map(fuente).join('\n') + '\nreturn {' + nombres.join(',') + '};')();
 
@@ -665,7 +665,7 @@ test('las 12 alarmas del 13-nov (sin clave auto) siguen intactas', () => {
 function entornoPull(datos, payload) {
   const marcas = { setData: [], soltadas: null, avisadas: null, url: null };
   const nom = ['defaultAlarm', '_fechaLocal', '_esDiaEntero', '_alarmaReunionGcal',
-    '_clienteDeOrganizador', '_reunionDeOutlook', '_rpNormTitulo', '_mezclarOutlook'];
+    '_clienteDeOrganizador', '_reunionDeOutlook', '_rpNormTitulo', '_idReunionOutlook', '_mezclarOutlook'];
   const pullSrc = cuerpo(html.indexOf('window._outlookPull = function') + 'window._outlookPull = '.length);
   const cabeza =
     'var localStorage = { getItem: function(){ return "lbp_prueba"; } };\n' +

@@ -4633,7 +4633,7 @@ function _reunionDeOutlook(ev, clients, ahoraMs) {
   var fin = dia ? '00:00' : String(ev.fin || ini);
   var cli = _clienteDeOrganizador(ev.organizador, clients);
   var m = {
-    id: 'outlook_' + uid.replace(/[^a-z0-9]/gi, ''),
+    id: _idReunionOutlook(uid),
     outlookEventId: uid,
     title: ev.titulo || '(Sin título)',
     date: ev.fecha,
@@ -4653,6 +4653,17 @@ function _reunionDeOutlook(ev, clients, ahoraMs) {
   var a = _alarmaReunionGcal(m, ahoraMs);
   if (a) m.alarm = a;
   return m;
+}
+// Id de una reunion nacida de una invitacion, y clave de su tombstone.
+function _idReunionOutlook(uid) { return 'outlook_' + String(uid).replace(/[^a-z0-9]/gi, ''); }
+// Ids a sellar al borrar una reunion. Una reunion adoptada (propuesta + invitacion)
+// conserva su id propio pero la lectura de Outlook busca el tombstone bajo
+// outlook_<uid>: sin los dos, el siguiente tick la recrea desde la invitacion.
+function _tombstonesDeReunion(m) {
+  if (!m) return [];
+  var ids = [m.id];
+  if (m.rpId && m.outlookEventId) ids.push(_idReunionOutlook(m.outlookEventId));
+  return ids;
 }
 // Titulo normalizado para reconocer la misma reunion en dos orígenes (invitacion
 // y prosa de un correo). ESPEJO de _tpHiloId del worker: minusculas y UN solo
@@ -4677,8 +4688,7 @@ function _mezclarOutlook(meetings, payload, clients, deletedIds, ahoraMs) {
   // mano (sin rpId). Las dos estructuras siguen separadas: aca solo se le pone el
   // uid a la reunion que Pepe ya acepto; la propuesta nunca se vuelve invitacion.
   var borrados = deletedIds || {};
-  var idDe = function(uid) { return 'outlook_' + String(uid).replace(/[^a-z0-9]/gi, ''); };
-  var adopciones = [];
+  var idDe = _idReunionOutlook;
   var adoptado = false;
   var yaTienen = {};
   lista.forEach(function(m) { if (m && m.outlookEventId) yaTienen[m.outlookEventId] = 1; });
@@ -4704,18 +4714,16 @@ function _mezclarOutlook(meetings, payload, clients, deletedIds, ahoraMs) {
     // adopta la PRIMERA en el orden de la lista y la otra queda sin atar. Negarse
     // mandaria la invitacion a crear una tercera entrada, que es justo el duplicado
     // que esto evita; dejar una propuesta sin atar no cancela ni ata nada.
-    // La reunion toma la identidad 'outlook_<uid>', la misma que tendria si hubiera
-    // nacido de la invitacion: asi, si Pepe la borra, el tombstone cae en la clave
-    // que la lectura siguiente mira (idDe) y no vuelve. Se conserva rpId.
+    // El id de la reunion NO cambia: es la clave de la mezcla entre dispositivos,
+    // del aviso de reunion nueva, de las alarmas y de las notas. Cambiarlo dejaba
+    // un duplicado permanente en el otro dispositivo. Como el id queda, borrar la
+    // reunion adoptada graba tambien el tombstone 'outlook_<uid>' (_tombstonesDeReunion).
     // endTime se iguala al de la invitacion: si no, adoptar pareceria una MOVIDA.
-    var vieja = lista[idx];
-    lista[idx] = Object.assign({}, vieja, { id: idDe(ev.uid), outlookEventId: ev.uid, endTime: String(ev.fin || ev.inicio || '') });
-    // Las alarmas ya agendadas viven bajo el id viejo: quien llama las suelta.
-    adopciones.push({ tipo: 'ADOPTADA', meeting: lista[idx], meetingViejo: vieja });
+    lista[idx] = Object.assign({}, lista[idx], { outlookEventId: ev.uid, endTime: String(ev.fin || ev.inicio || '') });
     uids.forEach(function(u) { yaTienen[u] = 1; });
   });
   var hoy = _fechaLocal(new Date(ahoraMs));
-  var cambios = adopciones;
+  var cambios = [];
   // uid (propio o de los duplicados colapsados) -> evento que lo representa
   var porUid = {};
   payload.eventos.forEach(function(ev) {
@@ -4859,12 +4867,6 @@ function _mezclarOutlook(meetings, payload, clients, deletedIds, ahoraMs) {
 // lleva por su rama "terminada" a _cancelEntityCloudAlarms.
 function _soltarAlarmasViejas(cambios) {
   (cambios || []).forEach(function(c) {
-    // ADOPTADA: la reunion de una propuesta cambio de id al atarse a su invitacion;
-    // sus alarmas estaban agendadas con el id viejo.
-    if (c && c.tipo === 'ADOPTADA' && c.meetingViejo && c.meetingViejo.alarm && c.meetingViejo.alarm.datetime) {
-      _cancelEntityCloudAlarms(c.meetingViejo, c.meetingViejo.alarm);
-      return;
-    }
     if (!c || c.tipo !== 'MOVIDA' || !c.alarmaVieja || !c.meeting) return;
     // Misma hora: el id seria el mismo que acaba de agendar la nueva. No se toca.
     var nueva = c.meeting.alarm;
@@ -11762,7 +11764,10 @@ var MeetingsScreen = function MeetingsScreen(_ref26) {
         meetings: d.meetings.filter(function (m) {
           return m.id !== id;
         }),
-        _deletedIds: _lbpRecordDel(d, id)
+        // Una adoptada sella tambien outlook_<uid> (ver _tombstonesDeReunion).
+        _deletedIds: (_m ? _tombstonesDeReunion(_m) : [id]).reduce(function (acc, k) {
+          return _lbpRecordDel({ _deletedIds: acc }, k);
+        }, d._deletedIds || {})
       });
     });
   };

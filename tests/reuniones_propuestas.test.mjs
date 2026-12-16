@@ -38,10 +38,10 @@ const detect = cuerpo(html.indexOf('window._detectClientId = function'));
 const alias = cuerpo(html.indexOf('window._LBP_CLIENT_ALIASES = {'));
 const prologo = 'var window = {};\n' + alias + ';\n' + detect + ';\n';
 const f = new Function(prologo + ['uid', '_fechaLocal', '_clienteDeOrganizador', 'defaultAlarm', '_esDiaEntero',
-  '_alarmaReunionGcal', '_reunionDeOutlook', '_rpNormTitulo', '_mezclarOutlook'].map(fuente).join('\n') + '\n' +
+  '_alarmaReunionGcal', '_reunionDeOutlook', '_rpNormTitulo', '_idReunionOutlook', '_tombstonesDeReunion', '_mezclarOutlook'].map(fuente).join('\n') + '\n' +
   ['_tpPodarDecididas', '_rpFiltrar', '_rpAplicar', '_rpSuprimirDuplicadas'].map(fuenteWindow).join('\n') +
-  '\nwindow._mezclarOutlook = _mezclarOutlook; window._rpNormTitulo = _rpNormTitulo; return window;')();
-const { _rpFiltrar, _rpAplicar, _rpSuprimirDuplicadas, _mezclarOutlook, _rpNormTitulo } = f;
+  '\nwindow._mezclarOutlook = _mezclarOutlook; window._rpNormTitulo = _rpNormTitulo; window._tombstonesDeReunion = _tombstonesDeReunion; return window;')();
+const { _rpFiltrar, _rpAplicar, _rpSuprimirDuplicadas, _mezclarOutlook, _rpNormTitulo, _tombstonesDeReunion } = f;
 
 const AHORA = new Date('2026-12-16T10:00:00-04:00').getTime();
 const PROPUESTA = { id: 'h1:2026-12-16:11:00', hiloId: 'h1', titulo: 'Revision del pedido',
@@ -203,7 +203,7 @@ test('si la invitacion llega despues, actualiza la reunion y no crea otra', () =
   const r = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
   assert.equal(r.meetings.length, 1);
   assert.equal(r.meetings[0].outlookEventId, 'u1');
-  assert.equal(r.meetings[0].id, 'outlook_u1');   // la identidad que tendria si hubiera nacido de la invitacion
+  assert.equal(r.meetings[0].id, 'm1');   // el id no cambia: es la clave de sync, de avisos y de alarmas
   assert.equal(r.meetings[0].rpId, 'h1:2026-12-16:11:00');
   assert.equal(r.meetings[0].endTime, '11:30');
 });
@@ -246,15 +246,29 @@ test('si la decision se perdio, el tilde no crea una segunda reunion', () => {
 });
 
 // ---- Ronda 2: lo borrado sigue borrado, y el empate se resuelve a la primera ----
-// _lbpRecordDel: tombstone bajo el id de la reunion borrada, con la marca de tiempo.
-const borrar = (ms, id) => ({ meetings: ms.filter(m => m.id !== id), tombs: { [id]: AHORA - 1000 } });
+// Lo que graba el handler de borrado de reuniones: un tombstone por cada clave de _tombstonesDeReunion.
+const tombstonesDe = (m) => Object.fromEntries(_tombstonesDeReunion(m).map(k => [k, AHORA - 1000]));
 test('borrar una reunion adoptada no la recrea en la lectura siguiente', () => {
   const adoptada = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA).meetings[0];
   assert.equal(adoptada.outlookEventId, 'u1');
-  const { meetings, tombs } = borrar([adoptada], adoptada.id);
-  const r = _mezclarOutlook(meetings, PAYLOAD_CON_ESA_REUNION, [], tombs, AHORA);
+  const r = _mezclarOutlook([], PAYLOAD_CON_ESA_REUNION, [], tombstonesDe(adoptada), AHORA);
   assert.equal(r.meetings.length, 0, 'la reunion borrada volvio');
   assert.ok(!r.cambios.some(c => c.tipo === 'NUEVA'));
+});
+test('control: con solo el tombstone de su propio id la reunion adoptada SI vuelve', () => {
+  const adoptada = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA).meetings[0];
+  const r = _mezclarOutlook([], PAYLOAD_CON_ESA_REUNION, [], { [adoptada.id]: AHORA - 1000 }, AHORA);
+  assert.equal(r.meetings.length, 1);
+});
+test('borrar una reunion adoptada sella su id y outlook_<uid>; una comun solo el suyo', () => {
+  assert.deepEqual(_tombstonesDeReunion({ id: 'm1', rpId: 'r', outlookEventId: 'u1' }), ['m1', 'outlook_u1']);
+  assert.deepEqual(_tombstonesDeReunion({ id: 'm2', rpId: 'r' }), ['m2']);
+  assert.deepEqual(_tombstonesDeReunion({ id: 'm3', outlookEventId: 'u3' }), ['m3']);
+});
+test('el handler de borrado de reuniones usa _tombstonesDeReunion', () => {
+  const i = html.indexOf('var del = function del(id) {\n    var _m = (data.meetings');
+  assert.ok(i > 0, 'no encuentro el borrado de reuniones');
+  assert.ok(/_tombstonesDeReunion\(_m\)/.test(cuerpo(i)));
 });
 test('control: la misma lectura SIN el tombstone si la recrea', () => {
   const r = _mezclarOutlook([], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
@@ -266,15 +280,6 @@ test('un uid que Pepe borro a proposito no se ata a una propuesta recien aceptad
   assert.equal(r.meetings[0].outlookEventId, undefined);
   assert.equal(r.meetings[0].id, 'm1');
 });
-test('adoptar pide soltar las alarmas del id viejo', () => {
-  const alarma = { enabled: true, auto: true, datetime: '2026-12-16T10:00' };
-  const r = _mezclarOutlook([previaDe({ alarm: alarma })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
-  const c = r.cambios.find(x => x.tipo === 'ADOPTADA');
-  assert.ok(c);
-  assert.equal(c.meetingViejo.id, 'm1');
-  assert.equal(c.meetingViejo.alarm, alarma);
-  assert.equal(c.meeting.id, 'outlook_u1');
-});
 test('empate: con dos propuestas iguales se adopta la primera de la lista y la otra queda sin atar', () => {
   const r = _mezclarOutlook([previaDe({ id: 'primera' }), previaDe({ id: 'segunda' })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
   assert.equal(r.meetings.length, 2);
@@ -285,12 +290,36 @@ test('empate: con dos propuestas iguales se adopta la primera de la lista y la o
   assert.equal(r.meetings[1].outlookEventId, undefined);     // la segunda, intacta
   assert.equal(r.meetings[1].id, 'segunda');
 });
-test('_soltarAlarmasViejas suelta las alarmas del id viejo de una reunion adoptada', () => {
-  const llamadas = [];
-  const soltar = new Function('_cancelEntityCloudAlarms', fuente('_soltarAlarmasViejas') + '\nreturn _soltarAlarmasViejas;')(
-    (ent, al) => llamadas.push([ent.id, al.datetime]));
-  const alarma = { enabled: true, datetime: '2026-12-16T10:00' };
-  const r = _mezclarOutlook([previaDe({ alarm: alarma })], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA);
-  soltar(r.cambios);
-  assert.deepEqual(llamadas, [['m1', '2026-12-16T10:00']]);
+
+// ---- Entre dispositivos: el id no cambia, asi que no hay duplicado ni aviso nuevo ----
+const LISTAS_SYNC = corte('var _SYNC_LISTS = [', '];');
+test('el celular con la propuesta y la Mac con la adoptada se mezclan en UNA reunion', () => {
+  const adoptada = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA).meetings[0];
+  const mezclar = montarMezcla(LISTAS_SYNC);
+  const r = mezclar({ meetings: [previaDe()] }, { meetings: [adoptada] });
+  assert.equal(r.meetings.length, 1);
+  assert.equal(r.meetings[0].id, 'm1');
+});
+test('control: si la adoptada cambiara de id, la mezcla dejaria DOS', () => {
+  const adoptada = _mezclarOutlook([previaDe()], PAYLOAD_CON_ESA_REUNION, [], {}, AHORA).meetings[0];
+  const mezclar = montarMezcla(LISTAS_SYNC);
+  const r = mezclar({ meetings: [previaDe()] }, { meetings: [Object.assign({}, adoptada, { id: 'outlook_u1' })] });
+  assert.equal(r.meetings.length, 2);
+});
+const avisar = new Function(`
+  var __avisos = [], __g = {};
+  var localStorage = { getItem: function(k){ return k in __g ? __g[k] : null; }, setItem: function(k, v){ __g[k] = String(v); } };
+  function _fireNotification(t, b) { __avisos.push(t + '|' + b); }
+  ` + ['_fechaLocal', '_esDiaEntero', '_reunionesParaAvisarYa', '_avisarReunionesNuevas'].map(fuente).join('\n') +
+  '\nreturn { avisar: _avisarReunionesNuevas, avisos: __avisos };')();
+test('adoptar una reunion que Pepe ya acepto no dispara un aviso de reunion nueva', () => {
+  const tarde = { completa: true, eventos: [Object.assign({}, PAYLOAD_CON_ESA_REUNION.eventos[0], { inicio: '16:00', fin: '16:30' })] };
+  const prop = previaDe({ startTime: '16:00', endTime: '16:00' });
+  // el celular ya aviso esa reunion cuando la acepto
+  assert.equal(avisar.avisar([prop], AHORA), 1);
+  const adoptada = _mezclarOutlook([prop], tarde, [], {}, AHORA).meetings;
+  assert.equal(adoptada[0].outlookEventId, 'u1');
+  assert.equal(avisar.avisar(adoptada, AHORA), 0, 'aviso de nueva para una reunion que Pepe acepto');
+  // control: con otro id el aviso SI se dispararia
+  assert.equal(avisar.avisar([Object.assign({}, adoptada[0], { id: 'outlook_u1' })], AHORA), 1);
 });
