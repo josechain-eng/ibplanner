@@ -418,6 +418,12 @@ async function handleRequest(request, env) {
     // Call this ONCE from Cloud Settings if the registry is empty after a fresh deploy.
     // Do NOT call this on a schedule \u2014 it burns list operations.
     if (p === '/rebuild-registry' && request.method === 'GET') {
+      // Estaba abierta y ademas DEVOLVIA la lista de claves de sincronizacion,
+      // igual que /backup-log. Se valida ANTES de la operacion de lista, para
+      // que un pedido rechazado cueste una y no dos. Auditoria 16-dic-2026.
+      const rKey = url.searchParams.get('key') || '';
+      if (!rKey) return json({ error: 'missing key' }, 400);
+      if (!(await _syncKeyValida(env, rKey))) return json({ error: 'invalid key' }, 401);
       const existing = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]');
       const { keys } = await env.LBP_KV.list({ prefix: 'alarms:' });
       const fromList = keys.map(k => k.name.slice('alarms:'.length));
@@ -425,7 +431,8 @@ async function handleRequest(request, env) {
       if (merged.length > 0) {
         await env.LBP_KV.put('synckeys_registry', JSON.stringify(merged));
       }
-      return json({ ok: true, syncKeys: merged, wasEmpty: existing.length === 0 });
+      // total, NUNCA la lista: una clave robada no puede entregar las otras.
+      return json({ ok: true, total: merged.length, wasEmpty: existing.length === 0 });
     }
 
     // GET /debug-smart?key=  \u2192  shows what smart notifications would fire NOW (no push sent)

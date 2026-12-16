@@ -21813,10 +21813,10 @@ var SyncSettingsButton = function SyncSettingsButton(_ref_ssb) {
     var url = workerUrl;
     if (!url) return;
     setConnStatus('Rebuilding registry…');
-    fetch(url + '/rebuild-registry')
+    fetch(url + '/rebuild-registry?key=' + encodeURIComponent(syncKey || ''))
       .then(function(r){ return r.json(); })
       .then(function(d){
-        if (d.ok) setConnStatus('✅ Registry OK — ' + (d.syncKeys||[]).length + ' key(s) found' + (d.wasEmpty ? ' (was empty, now fixed)' : ''));
+        if (d.ok) setConnStatus('✅ Registry OK — ' + (d.total||0) + ' key(s) found' + (d.wasEmpty ? ' (was empty, now fixed)' : ''));
         else setConnStatus('❌ ' + (d.error||'Unknown error'));
       })
       .catch(function(){ setConnStatus('❌ Could not reach Worker'); });

@@ -118,3 +118,44 @@ test('POST /analyze-doc con clave inventada no llama al modelo', async () => {
     assert.equal(salidas, 0, 'rechazar no puede costar una llamada a Anthropic');
   } finally { globalThis.fetch = original; }
 });
+
+// ── GET /rebuild-registry ──────────────────────────────────────────────────
+// Repara el registro de claves. Estaba abierta Y devolvia la lista de claves.
+
+test('GET /rebuild-registry sin clave no corre ni devuelve nada', async () => {
+  const kv = mundo();
+  const r = await pedir(kv, '/rebuild-registry');
+  assert.equal(r.status, 400);
+  assert.ok(!r.txt.includes(CLAVE), 'no puede nombrar ninguna clave');
+});
+
+test('GET /rebuild-registry con clave inventada no toca el registro', async () => {
+  const kv = mundo();
+  const antes = kv._map.get('synckeys_registry');
+  const r = await pedir(kv, '/rebuild-registry?key=lbp_inventada');
+  assert.equal(r.status, 401);
+  assert.equal(kv._map.get('synckeys_registry'), antes, 'el registro no se toca');
+  assert.ok(!r.txt.includes(CLAVE), 'no puede nombrar ninguna clave');
+});
+
+test('GET /rebuild-registry con la clave real repara pero NO lista las claves', async () => {
+  const kv = mundo();
+  kv._map.set('alarms:' + CLAVE, '[]');
+  const r = await pedir(kv, '/rebuild-registry?key=' + CLAVE);
+  assert.equal(r.status, 200);
+  const c = JSON.parse(r.txt);
+  assert.equal(c.ok, true);
+  assert.equal(typeof c.total, 'number', 'devuelve un total');
+  assert.ok(!('syncKeys' in c), 'y NUNCA la lista de claves');
+  assert.ok(!r.txt.includes(CLAVE), 'ninguna clave en el cuerpo');
+});
+
+// La app es el unico llamador: tiene que mandar la clave y leer el total.
+test('en el fuente de la app, la llamada a /rebuild-registry lleva la clave', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const html = fs.readFileSync(path.join(import.meta.dirname, '..', 'LifeBusinessPlanner2026.html'), 'utf8');
+  assert.ok(html.includes("'/rebuild-registry?key='"), 'la llamada debe llevar key');
+  assert.ok(!/\/rebuild-registry'\s*\)/.test(html), 'no puede quedar una llamada sin clave');
+  assert.ok(!html.includes('(d.syncKeys||[]).length'), 'la app ya no lee la lista de claves');
+});
