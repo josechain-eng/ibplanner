@@ -496,9 +496,16 @@ async function handleRequest(request, env) {
     // Responde "se esta respaldando de verdad?" sin tener que suponer.
     if (p === '/backup-log' && request.method === 'GET') {
       const log = JSON.parse(await env.LBP_KV.get('backup_log') || '[]');
+      // SIN el nombre de la clave: esta ruta no pide autorizacion, y la clave de
+      // sincronizacion es lo unico que protege los datos (con ella, GET /sync?key=
+      // entrega el blob entero). Fecha y tamano alcanzan para el diagnostico.
+      // Las entradas viejas que la guardaban se limpian aca, al servirlas.
       return json({
         entries: log.length,
-        log: log.map(e => Object.assign({}, e, { hora: new Date(e.t).toISOString() })),
+        log: log.map(e => ({
+          t: e.t, fecha: e.fecha, hora: new Date(e.t).toISOString(),
+          copias: (e.copias || []).map(c => ({ bytes: c.bytes })),
+        })),
       });
     }
 
@@ -4693,7 +4700,7 @@ async function scheduledHandler(event, env) {
           if (!blob) continue;
           await env.LBP_KV.put('backup:' + syncKey + ':' + fechaBo, blob, { expirationTtl: 30 * 86400 });
           await env.LBP_KV.put(marca, '1', { expirationTtl: 3 * 86400 });
-          copias.push({ key: syncKey, bytes: blob.length });
+          copias.push({ bytes: blob.length });   // nunca la clave: el registro es publico
         } catch (e) { /* un syncKey que falle no puede tumbar a los demas */ }
       }
       if (copias.length) {
