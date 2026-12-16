@@ -265,7 +265,11 @@ Lee con `leer_correo`, carga el acumulado, arma el payload, lo guarda y publica.
 - [ ] **Step 4: Correr y verificar que pasan**
 
 Run: el mismo comando
-Expected: PASS, 87 pruebas
+Expected: PASS, 0 fallos. **Ojo al total: baja, no sube.** El guardia viejo
+tiene 5 pruebas (`test_reuniones.py`, lineas 521-551) y las que solo lo cubren
+se van con el, asi que el total esperado es **82**, no 87. Una prueba se borra
+unicamente si el comportamiento que fijaba ya no existe; si alguna de esas 5
+sigue describiendo algo vivo, se conserva y el total sube.
 
 - [ ] **Step 5: Verificar en seco contra el correo real**
 
@@ -520,8 +524,10 @@ test('la tarjeta pide quince dias de correo', () => {
   assert.match(fuenteDeLaTarjeta(), /task-proposals\?key=.{0,40}days=15/);
 });
 
-test('la tarjeta sigue leyendo propuestas aunque el worker todavia sea viejo', () => {
-  assert.equal(normalizarLote({propuestas: [{}]}).propuestas.length, 1);
+test('la tarjeta no se rompe si el worker todavia no manda reuniones', () => {
+  // El worker se despliega aparte de la app: entre un despliegue y el otro
+  // la respuesta llega sin la clave `reuniones`.
+  assert.deepEqual(_rpFiltrar(respuestaSinReuniones().reuniones || [], [], AHORA), []);
 });
 
 test('una reunion que vino por invitacion se puede aceptar', () => {
