@@ -81,20 +81,31 @@ verificar desde afuera (su plist vive en un contenedor ilegible).
 
 ### Ausente no es cancelada (la corrección más importante)
 
-Hoy la lista de reuniones del puente es una **foto del calendario**: cuando llega
-una lectura marcada completa, la app pone en `CANCELLED` toda reunión cuyo
-identificador no aparezca, le apaga la alarma y avisa. Verificado en
-`_mezclarOutlook` (`completa !== true` corta, y `if (!ev) cancelar(m)`).
+Hoy la lista de reuniones del puente es una **foto**: cuando llega una lectura
+marcada completa, la app pone en `CANCELLED` toda reunión cuyo identificador no
+aparezca, le apaga la alarma y avisa. Verificado en `_mezclarOutlook`
+(`completa !== true` corta, y `if (!ev) cancelar(m)`).
 
 El correo **no es una foto**: es un flujo. Una reunión a 25 días se cae de la
-ventana de correo mientras sigue siendo real. Con la semántica de foto, se
-cancelaría sola, con aviso incluido.
+ventana de correo mientras sigue siendo real. Leída tal cual, se cancelaría sola.
 
-Por eso la vía del correo es **aditiva**: nunca declara una lectura completa, así
-que el camino de cancelación por ausencia **no corre jamás** para esta fuente.
-Una cancelación solo cuenta si viene declarada (`METHOD:CANCEL` o
-`STATUS:CANCELLED`). Esto también protege a las reuniones ya importadas de
-`Calendario_Outlook`: el día del despliegue no se cancela nada.
+**La foto la arma el puente, no la ventana de correo.** El puente guarda en disco
+las reuniones futuras que ya conoce; cada lectura horaria le suma lo nuevo, le
+saca lo que ya pasó y lo que llegó cancelado, y publica ese conjunto acumulado
+como lectura completa. Una reunión real nunca falta, porque sigue en el acumulado
+aunque su correo haya salido de la ventana.
+
+Así **el contrato de los tres eslabones no cambia**: el worker sigue
+reemplazando, `_mezclarOutlook` sigue cancelando por ausencia, y sus pruebas
+siguen valiendo. La única fuente de verdad nueva es el archivo de estado del
+puente, y con eso viene su propio riesgo: si ese archivo se pierde, la siguiente
+publicación cancelaría todo. Por eso, **si el estado falta o no se puede leer, el
+puente publica una lectura incompleta** (`completa: False`), que es la convención
+que el módulo ya tiene para «no me hagas caso». Perder el estado cuesta no ver
+reuniones un rato; nunca cancelarlas.
+
+Las reuniones ya importadas de `Calendario_Outlook` quedan quietas: el acumulado
+arranca sembrado con las que la app ya tiene a futuro.
 
 ### Vía exacta (`.ics`) — sin modelo, cada hora
 
