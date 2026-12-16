@@ -159,3 +159,46 @@ test('en el fuente de la app, la llamada a /rebuild-registry lleva la clave', as
   assert.ok(!/\/rebuild-registry'\s*\)/.test(html), 'no puede quedar una llamada sin clave');
   assert.ok(!html.includes('(d.syncKeys||[]).length'), 'la app ya no lee la lista de claves');
 });
+
+// ── POST /transcribe ───────────────────────────────────────────────────────
+// Gasta creditos de OpenAI. Aceptaba hasta 25 MB de audio de cualquiera.
+
+async function transcribir(kv, ruta, cuerpo) {
+  const w = await cargarWorker();
+  const original = globalThis.fetch;
+  let salidas = 0;
+  globalThis.fetch = async () => { salidas++; return new Response('{"text":"hola"}', { status: 200 }); };
+  try {
+    const r = await w.fetch(new Request('https://x' + ruta, {
+      method: 'POST', headers: { 'content-type': 'audio/webm' }, body: cuerpo || 'AAAA',
+    }), Object.assign(envFalso({ LBP_KV: kv }), { OPENAI_API_KEY: 'openai-falsa' }));
+    return { status: r.status, txt: await r.text(), salidas };
+  } finally { globalThis.fetch = original; }
+}
+
+test('POST /transcribe sin clave no gasta OpenAI', async () => {
+  const r = await transcribir(mundo(), '/transcribe?lang=es');
+  assert.equal(r.status, 400);
+  assert.equal(r.salidas, 0, 'rechazar no puede costar una llamada a OpenAI');
+});
+
+test('POST /transcribe con clave inventada no gasta OpenAI', async () => {
+  const r = await transcribir(mundo(), '/transcribe?lang=es&key=lbp_inventada');
+  assert.equal(r.status, 401);
+  assert.equal(r.salidas, 0, 'rechazar no puede costar una llamada a OpenAI');
+});
+
+test('POST /transcribe con la clave real sigue transcribiendo', async () => {
+  const r = await transcribir(mundo(), '/transcribe?lang=es&key=' + CLAVE);
+  assert.equal(r.status, 200);
+  assert.equal(r.salidas, 1, 'el dueno sigue pudiendo transcribir');
+});
+
+test('en el fuente de la app, NINGUNA llamada a /transcribe va sin clave', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const html = fs.readFileSync(path.join(import.meta.dirname, '..', 'LifeBusinessPlanner2026.html'), 'utf8');
+  const llamadas = html.match(/'\/transcribe\?[^,]*/g) || [];
+  assert.ok(llamadas.length >= 5, 'deben seguir estando las llamadas (hay ' + llamadas.length + ')');
+  for (const l of llamadas) assert.ok(l.includes('key='), 'esta llamada va sin clave: ' + l.slice(0, 60));
+});

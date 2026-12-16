@@ -1253,6 +1253,12 @@ async function handleRequest(request, env) {
     // POST /transcribe  ->  audio (blob en el body) -> OpenAI Whisper -> { text }
     // Requiere secret OPENAI_API_KEY. Query ?lang=es|en mejora la precision.
     if (p === '/transcribe' && request.method === 'POST') {
+      // Gasta creditos de OpenAI y aceptaba hasta 25 MB de audio de cualquiera.
+      // La clave se comprueba ANTES de leer el cuerpo y antes de hablar con
+      // OpenAI: un rechazo no cuesta ni transferencia ni plata. 16-dic-2026.
+      const tKey = url.searchParams.get('key') || '';
+      if (!tKey) return json({ error: 'missing key' }, 400);
+      if (!(await _syncKeyValida(env, tKey))) return json({ error: 'invalid key' }, 401);
       const key = env.OPENAI_API_KEY;
       if (!key) return json({ error: 'OPENAI_API_KEY no configurada en el worker' }, 500);
       const lang = url.searchParams.get('lang') || 'es';
