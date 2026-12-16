@@ -46,22 +46,28 @@ Las cinco que el diseño implica y ninguna prueba de tarea ejercita sola. Cada u
 
 **Interfaces:**
 - Consumes: `parse(raw, descartados) -> list[dict]` y `dedup(evs) -> list[dict]`, que ya existen.
+  **La hora de un evento se llama `inicio`** (con su `fin`), no `hora`: es lo que
+  arma `parse`, lo que se publica y lo que la app lee (`ev.inicio`). El acumulado
+  guarda eventos tal como salen de `parse`, asi que usa ese mismo nombre y no
+  necesita traduccion. Las propuestas de texto del worker (tareas 5 a 8) son otra
+  estructura, sin hora de fin, y ahi el campo si se llama `hora`; las dos nunca
+  conviven en un mismo objeto.
 - Produces: `acumular(previos: list[dict], nuevos: list[dict], ahora: datetime, cancelados: list[str] = ()) -> list[dict]` — une por `uid`, el nuevo pisa al previo, saca lo que empieza antes de `ahora` y lo cancelado. Y `cargar_acumulado(ruta: str) -> list[dict] | None`, que devuelve `None` cuando el archivo falta o no se puede leer (señal de «publicá incompleto»).
 
 - [ ] **Step 1: Escribir las pruebas que fallan**
 
 ```python
 def test_acumular_conserva_una_reunion_que_ya_no_esta_en_la_lectura(self):
-    previos = [{"uid": "a", "fecha": "2027-01-20", "hora": "11:00"}]
+    previos = [{"uid": "a", "fecha": "2027-01-20", "inicio": "11:00"}]
     self.assertEqual(acumular(previos, [], AHORA), previos)
 
 def test_acumular_el_nuevo_pisa_al_previo_del_mismo_uid(self):
-    previos = [{"uid": "a", "fecha": "2027-01-20", "hora": "11:00"}]
-    nuevos = [{"uid": "a", "fecha": "2027-01-21", "hora": "16:00"}]
+    previos = [{"uid": "a", "fecha": "2027-01-20", "inicio": "11:00"}]
+    nuevos = [{"uid": "a", "fecha": "2027-01-21", "inicio": "16:00"}]
     self.assertEqual(acumular(previos, nuevos, AHORA), nuevos)
 
 def test_acumular_saca_lo_que_ya_paso(self):
-    previos = [{"uid": "viejo", "fecha": "2026-12-01", "hora": "09:00"}]
+    previos = [{"uid": "viejo", "fecha": "2026-12-01", "inicio": "09:00"}]
     self.assertEqual(acumular(previos, [], AHORA), [])
 
 def test_cargar_acumulado_devuelve_none_si_el_archivo_no_existe(self):
@@ -133,7 +139,7 @@ def test_la_hora_sale_convertida_a_bolivia(self):
     # Review Focus 2: DTSTART en el huso del organizador (Roma, 16:00)
     # tiene que quedar 11:00.
     r = leer_correo([self.carpeta_con_ics_roma()], AHORA)
-    self.assertEqual(r["eventos"][0]["hora"], "11:00")
+    self.assertEqual(r["eventos"][0]["inicio"], "11:00")
 ```
 
 Los MIME de prueba son constantes del archivo de prueba, armadas a mano: encabezados mínimos más una parte `text/calendar` con `BEGIN:VCALENDAR`. No se leen correos reales.
@@ -189,7 +195,7 @@ def test_una_invitacion_normal_no_esta_cancelada(self):
     self.assertFalse(cancelada(ICS_INVITACION))
 
 def test_el_acumulado_saca_la_reunion_cancelada(self):
-    previos = [{"uid": "a", "fecha": "2027-01-20", "hora": "11:00"}]
+    previos = [{"uid": "a", "fecha": "2027-01-20", "inicio": "11:00"}]
     self.assertEqual(acumular(previos, [], AHORA, cancelados=["a"]), [])
 
 def test_si_el_mismo_correo_trae_invitacion_y_cancelacion_gana_la_cancelacion(self):
