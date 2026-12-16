@@ -39,9 +39,9 @@ const alias = cuerpo(html.indexOf('window._LBP_CLIENT_ALIASES = {'));
 const prologo = 'var window = {};\n' + alias + ';\n' + detect + ';\n';
 const f = new Function(prologo + ['uid', '_fechaLocal', '_clienteDeOrganizador', 'defaultAlarm', '_esDiaEntero',
   '_alarmaReunionGcal', '_reunionDeOutlook', '_rpNormTitulo', '_idReunionOutlook', '_tombstonesDeReunion', '_mezclarOutlook'].map(fuente).join('\n') + '\n' +
-  ['_tpPodarDecididas', '_rpFiltrar', '_rpAplicar', '_rpSuprimirDuplicadas'].map(fuenteWindow).join('\n') +
+  ['_tpPodarDecididas', '_rpFiltrar', '_rpAplicar', '_rpSuprimirDuplicadas', '_rpPendientes'].map(fuenteWindow).join('\n') +
   '\nwindow._mezclarOutlook = _mezclarOutlook; window._rpNormTitulo = _rpNormTitulo; window._tombstonesDeReunion = _tombstonesDeReunion; return window;')();
-const { _rpFiltrar, _rpAplicar, _rpSuprimirDuplicadas, _mezclarOutlook, _rpNormTitulo, _tombstonesDeReunion } = f;
+const { _rpFiltrar, _rpAplicar, _rpSuprimirDuplicadas, _rpPendientes, _mezclarOutlook, _rpNormTitulo, _tombstonesDeReunion } = f;
 
 const AHORA = new Date('2026-12-16T10:00:00-04:00').getTime();
 const PROPUESTA = { id: 'h1:2026-12-16:11:00', hiloId: 'h1', titulo: 'Revision del pedido',
@@ -105,6 +105,52 @@ test('sobre una decision revocada el tilde crea y reemplaza la entrada', () => {
   assert.equal(r.reunionesDecididas.filter(x => x.id === PROPUESTA.id).length, 1);
   assert.equal(r.reunionesDecididas[0].decision, 'ok');
 });
+test('la nota deja la cita entre comillas y en su propia linea', () => {
+  // Pegados y sin comillas, las palabras del correo se leen como una nota que
+  // escribio Pepe. La nota se pinta como hijo de TEXTO con white-space:pre-wrap,
+  // asi que el salto de linea se ve y nada de esto llega al DOM como HTML.
+  const m = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]).meetings.at(-1);
+  assert.equal(m.notes, '“nos vemos hoy a las 11”\nDe: Ana <ana@example.com>');
+});
+test('sin cita la nota es solo el remitente; sin ninguno de los dos, queda vacia', () => {
+  const soloDe = _rpAplicar(DATOS, [{ reunion: Object.assign({}, PROPUESTA, { cita: '' }), decision: 'ok' }]).meetings.at(-1);
+  assert.equal(soloDe.notes, 'De: Ana <ana@example.com>');
+  const soloCita = _rpAplicar(DATOS, [{ reunion: Object.assign({}, PROPUESTA, { de: '' }), decision: 'ok' }]).meetings.at(-1);
+  assert.equal(soloCita.notes, '“nos vemos hoy a las 11”');   // sin salto colgando
+  const pelada = _rpAplicar(DATOS, [{ reunion: Object.assign({}, PROPUESTA, { cita: '', de: '' }), decision: 'ok' }]).meetings.at(-1);
+  assert.equal(pelada.notes, '');
+});
+
+// Dos horas propuestas en el MISMO hilo: decidir una no puede silenciar la otra.
+// Ejecutado a mano antes de escribirlo; aca queda fijado.
+const ANTES = new Date('2026-12-16T06:00:00-04:00').getTime();   // las dos horas por venir
+test('decidir una hora del hilo deja la otra pendiente, tambien con la reunion ya creada', () => {
+  const once = Object.assign({}, PROPUESTA, { id: 'h1:2026-12-16:11:00', hora: '11:00' });
+  const cuatro = Object.assign({}, PROPUESTA, { id: 'h1:2026-12-16:16:00', hora: '16:00' });
+  assert.equal(_rpFiltrar([once, cuatro], [], ANTES).length, 2, 'las dos arrancan pendientes');
+  const r = _rpAplicar(DATOS, [{ reunion: once, decision: 'ok' }]);
+  assert.equal(r.res.creadas, 1);
+  const datos2 = { meetings: r.meetings, clients: [], reunionesDecididas: r.reunionesDecididas };
+  assert.deepEqual(_rpFiltrar([once, cuatro], datos2.reunionesDecididas, ANTES).map(x => x.id), [cuatro.id]);
+  // y sigue pendiente pasando por el camino REAL de la tarjeta, con la reunion
+  // de la primera ya en data.meetings (que es lo que suprime duplicadas)
+  assert.deepEqual(_rpPendientes([once, cuatro], datos2, ANTES).map(x => x.id), [cuatro.id]);
+});
+
+test('una reunion rechazada se restaura y despues se puede aceptar', () => {
+  // ✗ -> Deshacer -> ✓. La reescritura es la MISMA que hace deshacerR en la
+  // tarjeta: la entrada pasa a 'revocada' (nada de lapidas ni de borrar).
+  const r1 = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'no' }]);
+  assert.deepEqual(_rpFiltrar([PROPUESTA], r1.reunionesDecididas, ANTES), [], 'la ✗ la saca de la lista');
+  const revocadas = r1.reunionesDecididas.map(x =>
+    x.id === PROPUESTA.id ? { id: x.id, decision: 'revocada', ts: Date.now() } : x);
+  assert.equal(_rpFiltrar([PROPUESTA], revocadas, ANTES).length, 1, 'deshacer no la devolvio a la lista');
+  const r2 = _rpAplicar({ meetings: DATOS.meetings, clients: [], reunionesDecididas: revocadas },
+    [{ reunion: PROPUESTA, decision: 'ok' }]);
+  assert.equal(r2.res.creadas, 1, 'tras deshacer, el ✓ tiene que crear la reunion');
+  assert.deepEqual(r2.reunionesDecididas.filter(x => x.id === PROPUESTA.id).map(x => x.decision), ['ok']);
+});
+
 test('aplicar no toca los arrays de entrada', () => {
   _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]);
   assert.equal(DATOS.meetings.length, 1);
@@ -322,4 +368,19 @@ test('adoptar una reunion que Pepe ya acepto no dispara un aviso de reunion nuev
   assert.equal(avisar.avisar(adoptada, AHORA), 0, 'aviso de nueva para una reunion que Pepe acepto');
   // control: con otro id el aviso SI se dispararia
   assert.equal(avisar.avisar([Object.assign({}, adoptada[0], { id: 'outlook_u1' })], AHORA), 1);
+});
+
+// ── Una reunion de duracion cero no se pinta como un rango ───────────────────
+// Un correo da la hora de inicio, no la de fin: _rpAplicar escribe
+// endTime = startTime y la tarjeta mostraba "11:00 - 11:00", que se lee como un
+// dato tomado del correo cuando no lo es.
+test('la reunion creada sigue teniendo endTime igual al startTime (el correo no da fin)', () => {
+  const m = _rpAplicar(DATOS, [{ reunion: PROPUESTA, decision: 'ok' }]).meetings.at(-1);
+  assert.equal(m.endTime, m.startTime, 'si esto cambia, revisar el rango de la tarjeta');
+});
+test('la tarjeta y el detalle callan el rango cuando inicio y fin son la misma hora', () => {
+  const marca = 'm.endTime && m.endTime !== m.startTime ?';
+  assert.ok(html.includes(marca), 'MeetCard pinta "11:00 - 11:00"');
+  const v = 'viewMeeting.endTime && viewMeeting.endTime !== viewMeeting.startTime ?';
+  assert.ok(html.includes(v), 'el detalle de la reunion pinta "11:00 - 11:00"');
 });

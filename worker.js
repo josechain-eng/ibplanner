@@ -1166,6 +1166,11 @@ async function handleRequest(request, env) {
           if (!h) { descartes.push('correo ' + (pr && pr.correo) + ' no existe: ' + String((pr && pr.titulo) || '').slice(0, 80)); return; }
           if (usados.has(n)) { descartes.push('correo ' + n + ' repetido: ' + String(pr.titulo || '').slice(0, 80)); return; }
           if (!String(pr.titulo || '').trim()) { descartes.push('correo ' + n + ' sin titulo'); return; }
+          // La cita de una TAREA se pinta entre comillas tipograficas igual que
+          // la de una reunion, tres lineas mas abajo, en la misma tarjeta: tiene
+          // que estar en el hilo de verdad, o el usuario lee palabras inventadas
+          // como si fueran de su correo. El prompt ya la pide textual.
+          if (!_tpCitaEnTexto(pr.cita, textoDe(h))) { descartes.push('correo ' + n + ': cita no textual'); return; }
           usados.add(n);
           propuestas.push({ hiloId: _tpHiloId(h.subject, h.threadId), titulo: String(pr.titulo).trim().slice(0, 160),
                             remitente: h.from || '', asunto: h.subject || '', fecha: h.date || '',
@@ -2105,11 +2110,19 @@ function _tpReunionId(subject, threadId, fecha, hora) {
 // Normalizacion de la cita: minusculas y espacios colapsados. No toca acentos ni puntuacion.
 function _tpNorm(t) { return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
 
+// Largo minimo de una cita, YA normalizada. Una "cita" de una palabra ("4",
+// "jueves", "gracias") aparece textualmente en casi cualquier hilo: pasa el
+// control sin probar nada, y es la cita inventada con disfraz de textual. 15
+// caracteres es una frase corta, no una palabra suelta.
+const _TP_CITA_MINIMA = 15;
 // La cita se muestra al usuario como palabras del correo: tiene que ser, tras normalizar,
-// un trozo textual de lo que se le mando al modelo. Una parafrasis no pasa (a proposito).
+// un trozo textual de lo que se le mando al modelo, y largo como para decir algo.
+// Una parafrasis no pasa (a proposito). La usan LAS DOS mitades de la tarjeta:
+// tareas y reuniones propuestas pintan la cita con las mismas comillas, en la
+// misma pantalla, para el mismo lector.
 function _tpCitaEnTexto(cita, texto) {
   const c = _tpNorm(cita);
-  return c.length > 0 && _tpNorm(texto).indexOf(c) !== -1;
+  return c.length >= _TP_CITA_MINIMA && _tpNorm(texto).indexOf(c) !== -1;
 }
 
 // Una reunion propuesta solo pasa con fecha real del calendario, hora HH:MM en

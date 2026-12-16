@@ -109,6 +109,41 @@ test('deshacer reescribe la entrada como revocada, sin marca de borrado ni trata
   assert.ok(/delete tratadas\.current\[id\]/.test(bloque), 'deshacer debe soltar la guarda de idempotencia');
 });
 
+// ── Una ✗ mal tocada en una REUNION tambien se deshace ──────────────────────
+// La mitad de arriba de esta misma tarjeta ensena que la ✗ es reversible
+// (Descartadas -> Deshacer). Abajo, _rpFiltrar suprimia el id para siempre y la
+// reunion rechazada no aparecia en ninguna lista: la vista de descartadas salia
+// solo de tareasDecididas.
+test('las reuniones descartadas tambien se listan, no solo las tareas', () => {
+  assert.ok(/reunionesDecididas\s*\|\|\s*\[\]\)\.filter\(function\(x\)\s*\{\s*return x && x\.decision\s*===\s*'no';/.test(bloque),
+    'la vista de descartadas no mira reunionesDecididas');
+});
+
+test('deshacerR reescribe la entrada como revocada y suelta la guarda de la fila', () => {
+  assert.ok(/var deshacerR\s*=\s*function/.test(bloque), 'falta deshacerR');
+  const i = bloque.indexOf('var deshacerR = function');
+  const cuerpoDeshacerR = bloque.slice(i, bloque.indexOf('\n  var ', i + 10));
+  assert.ok(/decision:\s*'revocada'/.test(cuerpoDeshacerR), 'deshacerR debe escribir revocada, no borrar la entrada');
+  assert.ok(/delete tratadasR\.current\[/.test(cuerpoDeshacerR), 'deshacerR debe soltar tratadasR o la fila queda muda');
+  assert.ok(/reunionesDecididas:/.test(cuerpoDeshacerR), 'deshacerR debe escribir reunionesDecididas');
+  assert.ok(!/_deletedIds|_lbpRecordDel/.test(cuerpoDeshacerR), 'una lapida mata la proxima decision de ese id');
+});
+
+test('el contador de Descartadas suma las dos mitades', () => {
+  assert.ok(/Descartadas \('\+\(?descartadas\.length\s*\+\s*descartadasR\.length/.test(bloque),
+    'el boton no cuenta las reuniones descartadas');
+});
+
+test('volver a leer limpia las filas ya tocadas, en las DOS mitades', () => {
+  // tratadas/tratadasR van por id y nunca se limpiaban: tras "↻ volver a leer",
+  // una fila tocada y no decidida quedaba muerta sin explicacion hasta recargar.
+  const i = bloque.indexOf('var traer = function');
+  assert.ok(i > 0, 'no encuentro traer');
+  const cuerpoTraer = bloque.slice(i, bloque.indexOf('useEffect(function(){ traer(false); }', i));
+  assert.ok(/tratadas\.current\s*=\s*\{\}/.test(cuerpoTraer), 'tratadas no se limpia al volver a leer');
+  assert.ok(/tratadasR\.current\s*=\s*\{\}/.test(cuerpoTraer), 'tratadasR no se limpia al volver a leer');
+});
+
 test('la tarjeta muestra los descartes del lote, como CampanasCorreo', () => {
   assert.ok(/lote\.descartes\.length/.test(bloque) && /lote\.descartes\.map\(/.test(bloque), 'descartes se guarda pero no se muestra');
   assert.ok(bloque.includes('Descartado por la validación'));

@@ -249,7 +249,8 @@ test('una reunion valida pasa, y basura que no es objeto no rompe', () => {
 const RESP_REU = { propuestas: [], reuniones: [
   { correo: 1, titulo: 'Call con la marca', fecha: '2026-12-17', hora: '16:00', enlace: 'https://meet.example.com/abc',
     cita: 'Favor revisar el pago del royalty de octubre' },
-  { correo: 1, titulo: 'Otra hora mismo hilo', fecha: '2026-12-17', hora: '11:00', enlace: 'no es un enlace', cita: 'gracias' },
+  { correo: 1, titulo: 'Otra hora mismo hilo', fecha: '2026-12-17', hora: '11:00', enlace: 'no es un enlace',
+    cita: 'revisar el pago del royalty' },
   { correo: 2, titulo: 'Sin cita', fecha: '2026-12-17', hora: '10:00', cita: '' },
   { correo: 1, titulo: 'Fecha imposible', fecha: '2027-02-30', hora: '10:00', cita: 'x' },
   { correo: 9, titulo: 'Correo inventado', fecha: '2026-12-17', hora: '10:00', cita: 'x' } ] };
@@ -310,6 +311,58 @@ test('una cita que difiere del correo solo en espacios y mayusculas se acepta', 
 test('una parafrasis de la cita se rechaza', () => {
   assert.equal(_tpCitaEnTexto('quedamos el jueves a las cuatro', 'Hola. Nos vemos el jueves a las 4, saludos'), false);
   assert.equal(_tpCitaEnTexto('', 'cualquier texto'), false);
+});
+
+test('una cita de una palabra se rechaza aunque aparezca textual en el hilo', () => {
+  // "4", "jueves" o "gracias" estan textualmente en casi cualquier correo: pasan
+  // el control de textualidad sin probar nada. Es la cita inventada disfrazada.
+  assert.equal(_tpCitaEnTexto('gracias', 'Hola, gracias por todo'), false);
+  assert.equal(_tpCitaEnTexto('jueves', 'nos vemos el jueves'), false);
+  assert.equal(_tpCitaEnTexto('4', 'nos vemos a las 4'), false);
+  // el largo se mide YA NORMALIZADO: rellenar con espacios no alcanza
+  assert.equal(_tpCitaEnTexto('   gracias     ', 'Hola, gracias por todo'), false);
+  // control: la misma frase, con una palabra mas, si pasa
+  assert.equal(_tpCitaEnTexto('gracias por todo', 'Hola, gracias por todo'), true);
+});
+
+test('en el endpoint, una propuesta de TAREA con cita parafraseada se descarta', async () => {
+  // La mitad de TAREAS de la MISMA tarjeta pinta '"'+p.cita+'"' con las mismas
+  // comillas tipograficas que la de reuniones: sin este control, el usuario lee
+  // palabras inventadas como si fueran del correo.
+  const env = entorno();
+  const buena = { correo: 1, titulo: 'Buena', cita: 'Favor revisar el pago del royalty de octubre', cliente: '' };
+  const parafrasis = { correo: 2, titulo: 'Parafrasis', cita: 'pedime el pedido por favor', cliente: '' };
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ propuestas: [buena, parafrasis], reuniones: [] }) }] }), { status: 200 });
+  const b = await llamar(env);
+  assert.deepEqual(b.propuestas.map(p => p.titulo), ['Buena']);
+  assert.ok(b.descartes.some(d => /cita no textual/.test(d)), b.descartes);
+});
+
+test('en el endpoint, una cita corta pero textual se descarta en las DOS mitades', async () => {
+  const env = entorno();
+  const corta = { correo: 1, titulo: 'Tarea corta', cita: 'gracias', cliente: '' };
+  const reunionCorta = { correo: 1, titulo: 'Reunion corta', fecha: '2026-12-17', hora: '16:00', cita: 'gracias' };
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ propuestas: [corta], reuniones: [reunionCorta] }) }] }), { status: 200 });
+  const b = await llamar(env);
+  assert.deepEqual(b.propuestas, [], 'una cita de una palabra no justifica una tarea');
+  assert.deepEqual(b.reuniones, [], 'ni una reunion');
+});
+
+test('control: la misma cita con una frase entera si pasa en las dos mitades', async () => {
+  const env = entorno();
+  const larga = 'Favor revisar el pago del royalty de octubre';
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({
+    propuestas: [{ correo: 1, titulo: 'Tarea larga', cita: larga, cliente: '' }],
+    reuniones: [{ correo: 1, titulo: 'Reunion larga', fecha: '2026-12-17', hora: '16:00', cita: larga }] }) }] }), { status: 200 });
+  const b = await llamar(env);
+  assert.deepEqual(b.propuestas.map(p => p.titulo), ['Tarea larga']);
+  assert.deepEqual(b.reuniones.map(r => r.titulo), ['Reunion larga']);
+});
+
+test('una propuesta de tarea SIN cita se descarta: el contrato del prompt la exige textual', async () => {
+  const env = entorno();
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ propuestas: [{ correo: 1, titulo: 'Sin cita', cliente: '' }], reuniones: [] }) }] }), { status: 200 });
+  assert.deepEqual((await llamar(env)).propuestas, []);
 });
 
 test('en el endpoint, una reunion con cita parafraseada se descarta y la textual pasa', async () => {

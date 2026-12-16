@@ -1073,3 +1073,116 @@ test('informe: una reunion CANCELLED de los proximos 7 dias NO aparece en meetin
   const rep = informe([{ id: 'm5', title: 'Reunion cancelada', date: iso(dia(3)), status: 'CANCELLED' }]);
   assert.equal(rep.meetingsUpcoming.length, 0);
 });
+
+// ── El puente dejo de publicar: decirlo, no quedarse mudo ────────────────────
+// Un acumulado ilegible deja al puente sin publicar, pero el worker sigue
+// sirviendo la ultima foto completa: la app la mezcla sin dano y el unico aviso
+// queda en un log de launchd que nadie mira. El `ts` ya viaja en
+// /meeting-proposals (es cuando el puente publico su ultima lectura completa) y
+// _outlookPull lo tiraba. Mismo patron que la tarjeta de tareas (viejo / sinPuente).
+const avisoPuente = new Function('var window = {};\n' +
+  cuerpo(html.indexOf('window._puenteReunionesAviso = function')) + ';\nreturn window._puenteReunionesAviso;')();
+const AHORA_AV = new Date('2026-12-16T10:00:00-04:00').getTime();
+const haceHoras = (h) => new Date(AHORA_AV - h * 3600e3).toISOString();
+
+test('una lectura fresca no avisa nada', () => {
+  assert.equal(avisoPuente(haceHoras(1), AHORA_AV), '');
+  assert.equal(avisoPuente(haceHoras(23), AHORA_AV), '');
+});
+
+test('mientras el worker no contesto no se avisa: no se sabe, no se inventa', () => {
+  // undefined = todavia no hubo respuesta. Si esto avisara, cada arranque de la
+  // app mostraria «el puente nunca publico» por un instante.
+  assert.equal(avisoPuente(undefined, AHORA_AV), '');
+});
+
+test('un ts nulo dice que el puente nunca publico', () => {
+  const t = avisoPuente(null, AHORA_AV);
+  assert.match(t, /^⚠ /, 'el aviso arranca con el mismo signo que los de la tarjeta');
+  assert.match(t, /no public/i);
+  assert.doesNotMatch(t, /NaN|Invalid|undefined/);
+});
+
+test('un ts de hace mas de 24 h dice desde cuando', () => {
+  const t = avisoPuente(haceHoras(30), AHORA_AV);
+  assert.match(t, /^⚠ /);
+  assert.match(t, /sin leer desde el /, 'sigue el texto de la tarjeta de tareas');
+  const d = new Date(AHORA_AV - 30 * 3600e3);   // fecha LOCAL, nunca toISOString
+  const dd = (n) => (n < 10 ? '0' : '') + n;
+  assert.ok(t.indexOf(dd(d.getDate()) + '/' + dd(d.getMonth() + 1)) !== -1, 'falta el dia/mes local: ' + t);
+  assert.ok(t.indexOf(dd(d.getHours()) + ':' + dd(d.getMinutes())) !== -1, 'falta la hora local: ' + t);
+});
+
+test('el limite son 24 h exactas', () => {
+  assert.equal(avisoPuente(haceHoras(24), AHORA_AV), '', '24 h justas todavia no es viejo');
+  assert.notEqual(avisoPuente(new Date(AHORA_AV - 24 * 3600e3 - 1000).toISOString(), AHORA_AV), '');
+});
+
+test('un ts ilegible se cuenta como «no publico», no como fresco', () => {
+  // Lo contrario seria lo peligroso: un ts roto no puede hacer pasar por al dia
+  // una lista que lleva dias sin actualizarse.
+  assert.match(avisoPuente('ayer por la tarde', AHORA_AV), /^⚠ /);
+  assert.match(avisoPuente('', AHORA_AV), /^⚠ /);
+});
+
+test('el aviso usa la hora local: nada de toISOString', () => {
+  const src = cuerpo(html.indexOf('window._puenteReunionesAviso = function'));
+  assert.ok(!src.includes('toISOString'), 'toISOString corre el dia en Bolivia (UTC-4)');
+});
+
+// _outlookPull tiene que GUARDAR el ts que ya recibe.
+function entornoTs(payload) {
+  const nom = ['defaultAlarm', '_fechaLocal', '_esDiaEntero', '_alarmaReunionGcal',
+    '_clienteDeOrganizador', '_reunionDeOutlook', '_rpNormTitulo', '_idReunionOutlook', '_mezclarOutlook'];
+  const pullSrc = cuerpo(html.indexOf('window._outlookPull = function') + 'window._outlookPull = '.length);
+  const cabeza =
+    'var localStorage = { getItem: function(){ return "lbp_prueba"; } };\n' +
+    'var Event = function(n){ this.type = n; };\n' +
+    'var window = { LBP_WORKER_URL: "http://w", _getDataGlobal: function(){ return null; },\n' +
+    '  _mergeTombstones: function(a, b){ return Object.assign({}, a, b); },\n' +
+    '  dispatchEvent: function(e){ marcas.eventos.push(e.type); return true; } };\n' +
+    alias + ';\n' + detect + ';\n' +
+    'var fetch = function(){ return Promise.resolve(payload === null\n' +
+    '  ? { ok: false, json: function(){ return Promise.resolve(null); } }\n' +
+    '  : { ok: true, json: function(){ return Promise.resolve(payload); } }); };\n' +
+    'var _soltarAlarmasViejas = function(){};\n' +
+    'var _avisarCambiosReunion = function(){};\n' +
+    'var _avisarReunionesNuevas = function(){};\n';
+  const marcas = { eventos: [] };
+  const pull = new Function('payload', 'marcas',
+    cabeza + nom.map(fuente).join('\n') +
+    '\nvar _p = (' + pullSrc + ')(function(){});\nreturn { p: _p, w: window };')(payload, marcas);
+  return { pull: pull.p, win: pull.w, marcas };
+}
+
+test('_outlookPull guarda el ts y lo anuncia, aunque la lectura no sea completa', async () => {
+  // Que `completa` sea false no borra el dato de CUANDO publico el puente: es
+  // justo el caso en el que hay algo que avisar.
+  const e = entornoTs({ ts: '2026-12-10T08:00:00', completa: false, eventos: [] });
+  await e.pull;
+  assert.equal(e.win._lbpOutlookTs, '2026-12-10T08:00:00');
+  assert.deepEqual(e.marcas.eventos, ['lbp_outlook_ts']);
+});
+
+test('_outlookPull deja el ts en null cuando el puente nunca publico', async () => {
+  const e = entornoTs({ ts: null, completa: true, eventos: [] });
+  await e.pull;
+  assert.equal(e.win._lbpOutlookTs, null);
+});
+
+test('_outlookPull NO inventa un ts cuando el worker no contesta', async () => {
+  // "No contesto" no es "nunca publico": sin respuesta, el ts no se toca.
+  const e = entornoTs(null);
+  await e.pull;
+  assert.equal('_lbpOutlookTs' in e.win, false, 'una caida de red no puede fabricar un aviso');
+  assert.deepEqual(e.marcas.eventos, []);
+});
+
+test('la pantalla de Reuniones pinta el aviso del puente', () => {
+  const i = html.indexOf('Meetings & Events"');
+  assert.ok(i > 0, 'no encuentro el encabezado de la pantalla de reuniones');
+  const pantalla = html.slice(i - 30000, i + 4000);
+  assert.ok(/puenteAviso/.test(pantalla), 'la pantalla no mira el aviso del puente');
+  assert.ok(/addEventListener\('lbp_outlook_ts'/.test(pantalla), 'no escucha la lectura nueva: el aviso se quedaria viejo');
+  assert.ok(/_puenteReunionesAviso\(window\._lbpOutlookTs/.test(pantalla), 'no lo calcula del ts guardado');
+});
