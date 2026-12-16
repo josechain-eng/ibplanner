@@ -67,3 +67,54 @@ test('GET /briefing con la clave real sigue funcionando igual que antes', async 
   assert.equal(r.status, 200, 'la ruta tiene que seguir sirviendo a su duenio');
   assert.ok(r.cuerpo && typeof r.cuerpo === 'object', 'y devolver el resumen');
 });
+
+// ── POST /file y POST /analyze-doc ─────────────────────────────────────────
+// Las dos reciben la syncKey en el cuerpo. La usaban sin comprobarla: /file
+// escribia en el R2 bajo cualquier ruta, /analyze-doc gastaba Anthropic.
+
+function r2Falso() {
+  const puestos = [];
+  return { _puestos: puestos,
+    async put(k, v, o) { puestos.push(k); },
+    async get(k) { return null; } };
+}
+
+async function postear(kv, ruta, cuerpo, extra) {
+  const w = await cargarWorker();
+  const env = envFalso(Object.assign({ LBP_KV: kv }, extra || {}));
+  const r = await w.fetch(new Request('https://x' + ruta, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(cuerpo),
+  }), env);
+  const txt = await r.text();
+  return { status: r.status, txt, env };
+}
+
+test('POST /file con una clave inventada no escribe nada', async () => {
+  const kv = mundo(); const r2 = r2Falso();
+  const r = await postear(kv, '/file',
+    { syncKey: 'lbp_inventada', fileId: 'f1', data: 'xxxx' }, { LBP_R2: r2 });
+  assert.equal(r.status, 401);
+  assert.equal(r2._puestos.length, 0, 'no puede haber escrito en el R2');
+  assert.ok(![...kv._map.keys()].some(k => k.indexOf('file:') === 0), 'ni en KV');
+});
+
+test('POST /file con la clave real sigue guardando', async () => {
+  const kv = mundo(); const r2 = r2Falso();
+  const r = await postear(kv, '/file',
+    { syncKey: CLAVE, fileId: 'f1', data: 'xxxx' }, { LBP_R2: r2 });
+  assert.equal(r.status, 200);
+  assert.equal(r2._puestos.length, 1, 'el dueno sigue pudiendo subir');
+});
+
+test('POST /analyze-doc con clave inventada no llama al modelo', async () => {
+  const kv = mundo();
+  const original = globalThis.fetch;
+  let salidas = 0;
+  globalThis.fetch = async () => { salidas++; return new Response('{}', { status: 200 }); };
+  try {
+    const r = await postear(kv, '/analyze-doc', { syncKey: 'lbp_inventada', fileId: 'f1' });
+    assert.equal(r.status, 401);
+    assert.equal(salidas, 0, 'rechazar no puede costar una llamada a Anthropic');
+  } finally { globalThis.fetch = original; }
+});

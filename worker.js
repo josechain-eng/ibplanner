@@ -1444,6 +1444,9 @@ async function handleRequest(request, env) {
       if (!apiKey) return json({ error: 'ANTHROPIC_API_KEY not set.' }, 500);
       const body = await request.json().catch(() => null);
       if (!body || !body.syncKey || !body.fileId) return json({ error: 'missing syncKey or fileId' }, 400);
+      // Igual que en POST /file: la clave venia del cuerpo sin comprobar, y aca
+      // ademas gasta creditos de Anthropic. Auditoria 16-dic-2026.
+      if (!(await _syncKeyValida(env, body.syncKey))) return json({ error: 'invalid key' }, 401);
 
       // Fetch file data from R2 or KV
       let fileJson = null;
@@ -1637,6 +1640,9 @@ M\u00e1ximo 6 items por lista. S\u00e9 conciso y espec\u00edfico.`;
     if (p === '/file' && request.method === 'POST') {
       const body = await request.json().catch(() => null);
       if (!body || !body.syncKey || !body.fileId || !body.data) return json({ error: 'missing params' }, 400);
+      // La syncKey llegaba del cuerpo y se usaba SIN comprobar: cualquiera podia
+      // escribir en el R2 bajo la ruta que quisiera. Auditoria 16-dic-2026.
+      if (!(await _syncKeyValida(env, body.syncKey))) return json({ error: 'invalid key' }, 401);
       const val = JSON.stringify({ data: body.data, name: body.name || '', mime: body.mime || '' });
       if (env.LBP_R2) {
         // R2: store as JSON text, no size cap beyond Worker 100 MB body limit
