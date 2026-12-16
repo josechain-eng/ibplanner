@@ -201,3 +201,118 @@ test('una tanda caida se informa: fallos y tandas viajan al cliente y la respues
   assert.ok(b.descartes.length >= 1);
   assert.ok(![...kv.keys()].some(k => k.startsWith('tprop:')), 'con una tanda caida no se cachea');
 });
+
+// ---- Reuniones acordadas en el texto (propuestas, no hechos) ----
+// Las funciones internas no se exportan en produccion: la prueba carga una
+// copia del worker con un export extra, solo para poder llamarlas.
+async function internas() {
+  const tmp = path.join(import.meta.dirname, '.worker_tp_int_test.mjs');
+  fs.writeFileSync(tmp, SRC + '\nexport { _tpReunionId, _tpReunionesValidas, _tpHiloId };\n');
+  try { return await import('file://' + tmp + '?t=' + Date.now()); }
+  finally { fs.unlinkSync(tmp); }
+}
+const { _tpReunionId, _tpReunionesValidas, _tpHiloId } = await internas();
+
+test('el id de una reunion lo arma el worker, no el modelo', () => {
+  assert.equal(_tpReunionId('Re: Call marca', 't1', '2026-12-16', '11:00'),
+               _tpHiloId('Re: Call marca', 't1') + ':2026-12-16:11:00');
+});
+
+test('dos horas distintas del mismo hilo dan ids distintos', () => {
+  assert.notEqual(_tpReunionId('a', 't1', '2026-12-16', '11:00'),
+                  _tpReunionId('a', 't1', '2026-12-16', '16:00'));
+});
+
+test('se descarta una reunion con fecha imposible', () => {
+  for (const fecha of ['2027-02-30', '2027-02-29', '2026-13-01', '2026-00-10', '2026-04-31', '']) {
+    assert.deepEqual(_tpReunionesValidas([{ fecha, hora: '11:00', cita: 'x' }]), [], fecha);
+  }
+});
+
+test('se descarta una reunion con hora fuera de rango', () => {
+  for (const hora of ['25:70', '10:75', '24:00', '9:00', '']) {
+    assert.deepEqual(_tpReunionesValidas([{ fecha: '2027-01-20', hora, cita: 'x' }]), [], hora);
+  }
+});
+
+test('se descarta una reunion sin cita del correo', () => {
+  assert.deepEqual(_tpReunionesValidas([{ fecha: '2027-01-20', hora: '11:00', cita: '' }]), []);
+  assert.deepEqual(_tpReunionesValidas([{ fecha: '2027-01-20', hora: '11:00', cita: '   ' }]), []);
+});
+
+test('una reunion valida pasa, y basura que no es objeto no rompe', () => {
+  const ok = { fecha: '2028-02-29', hora: '09:05', cita: 'nos vemos el jueves a las 9' };
+  assert.deepEqual(_tpReunionesValidas([ok, null, 'x', 5, {}]), [ok]);
+  assert.deepEqual(_tpReunionesValidas(undefined), []);
+});
+
+const RESP_REU = { propuestas: [], reuniones: [
+  { correo: 1, titulo: 'Call con la marca', fecha: '2026-12-17', hora: '16:00', enlace: 'https://meet.example.com/abc',
+    cita: 'Favor revisar el pago del royalty de octubre' },
+  { correo: 1, titulo: 'Otra hora mismo hilo', fecha: '2026-12-17', hora: '11:00', enlace: 'no es un enlace', cita: 'gracias' },
+  { correo: 2, titulo: 'Sin cita', fecha: '2026-12-17', hora: '10:00', cita: '' },
+  { correo: 1, titulo: 'Fecha imposible', fecha: '2027-02-30', hora: '10:00', cita: 'x' },
+  { correo: 9, titulo: 'Correo inventado', fecha: '2026-12-17', hora: '10:00', cita: 'x' } ] };
+
+test('la respuesta conserva propuestas y agrega reuniones', async () => {
+  const b = await llamar(entorno());
+  assert.ok(Array.isArray(b.propuestas));
+  assert.ok(Array.isArray(b.reuniones));
+});
+
+test('las reuniones salen con id del worker, hilo, remitente y sin las invalidas', async () => {
+  const env = entorno();
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(RESP_REU) }] }), { status: 200 });
+  const b = await llamar(env);
+  assert.equal(b.reuniones.length, 2);
+  const r = b.reuniones[0];
+  assert.equal(r.id, _tpReunionId(HILOS[0].subject, 'outlook-1', '2026-12-17', '16:00'));
+  assert.equal(r.hiloId, 'hilo:pago royalty fogo');
+  assert.equal(r.hora, '16:00');
+  assert.equal(r.inicio, undefined, 'una propuesta lleva hora, no inicio: no se mezcla con los eventos de invitacion');
+  assert.equal(r.fin, undefined);
+  assert.equal(r.enlace, 'https://meet.example.com/abc');
+  assert.equal(r.de, HILOS[0].from);
+  assert.equal(r.fechaCorreo, HILOS[0].date);
+  assert.equal(b.reuniones[1].enlace, '', 'un enlace que no es http(s) se descarta');
+  assert.notEqual(b.reuniones[0].id, b.reuniones[1].id);
+});
+
+test('la misma reunion repetida por el modelo sale una sola vez', async () => {
+  const env = entorno();
+  const una = RESP_REU.reuniones[0];
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ propuestas: [], reuniones: [una, { ...una, titulo: 'repetida' }] }) }] }), { status: 200 });
+  assert.equal((await llamar(env)).reuniones.length, 1);
+});
+
+test('las reuniones viajan por el cache junto con propuestas', async () => {
+  const env = entorno();
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(RESP_REU) }] }), { status: 200 });
+  const a = await llamar(env);
+  const b = await llamar(env);
+  assert.equal(b.cacheada, true);
+  assert.deepEqual(b.reuniones, a.reuniones);
+});
+
+test('un cache viejo sin reuniones responde reuniones: []', async () => {
+  const env = entorno();
+  kv.set('tprop:lbp_x:' + HOY + ':10', JSON.stringify({ propuestas: [], days: 10 }));
+  const b = await llamar(env);
+  assert.equal(b.cacheada, true);
+  assert.deepEqual(b.reuniones, []);
+});
+
+test('las fallas y el caso sin correos tambien traen reuniones: []', async () => {
+  const r = await (await cargar()).fetch(new Request('https://x/task-proposals?key='), entorno());
+  assert.deepEqual((await r.json()).reuniones, []);
+  const env = entorno();
+  env.BRIEFING_SERVICE.fetch = async () => new Response(JSON.stringify({ ts: TS, emails: [] }), { status: 200 });
+  assert.deepEqual((await llamar(env)).reuniones, []);
+});
+
+test('el pedido al modelo pide reuniones y la fecha del correo para resolver "el jueves"', async () => {
+  const env = entorno();
+  await llamar(env);
+  assert.match(cuerposModelo[0], /reuniones/);
+  assert.match(cuerposModelo[0], /hora/);
+});

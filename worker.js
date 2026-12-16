@@ -1039,7 +1039,7 @@ async function handleRequest(request, env) {
     // Toda falla responde 200 con {error, propuestas: []}.
     if (p === '/task-proposals' && request.method === 'GET') {
       const syncKey = url.searchParams.get('key') || '';
-      const falla = function (msg, extra) { return json(Object.assign({ error: msg, propuestas: [] }, extra || {}), 200); };
+      const falla = function (msg, extra) { return json(Object.assign({ error: msg, propuestas: [], reuniones: [] }, extra || {}), 200); };
       if (!syncKey) return falla('Falta key');
       const days = Math.min(Math.max(parseInt(url.searchParams.get('days') || '10', 10) || 10, 1), 60);
       const refresh = url.searchParams.get('refresh') === '1';
@@ -1051,7 +1051,7 @@ async function handleRequest(request, env) {
       if (!refresh) {
         try {
           const c = await env.LBP_KV.get(cacheKey);
-          if (c) return json(Object.assign(JSON.parse(c), { cacheada: true }), 200);
+          if (c) return json(Object.assign({ reuniones: [] }, JSON.parse(c), { cacheada: true }), 200);
         } catch (err) { /* cache ilegible: se recalcula */ }
       }
       const briefKey = env.BRIEFING_KEY;
@@ -1089,7 +1089,7 @@ async function handleRequest(request, env) {
       const hilos = enRango.slice(0, MAX_HILOS);
       const recortados = enRango.length - hilos.length;
       if (!hilos.length) {
-        return json({ ts: payload.ts || null, days, correos: todos.length, analizados: 0, recortados: 0, propuestas: [], descartes: [], cacheada: false,
+        return json({ ts: payload.ts || null, days, correos: todos.length, analizados: 0, recortados: 0, propuestas: [], reuniones: [], descartes: [], cacheada: false,
                       note: 'Sin correos en la ventana. Abri Outlook y corre el puente.' }, 200);
       }
       // Titulos de tareas de los ultimos 60 dias (abiertas y cerradas): sirven
@@ -1130,14 +1130,14 @@ async function handleRequest(request, env) {
       const resultados = await Promise.all(tandas.map(async function (grupo, gi) {
         const d = {};
         const texto = await callClaude(env, [{ role: 'user', content: contexto + cuerpoHilos(grupo) }], TP_SP, 4096, d);
-        if (!texto) return { propuestas: [], fallo: 'tanda ' + (gi + 1) + ' de ' + tandas.length + ': ' + (d.motivo || 'sin respuesta') };
+        if (!texto) return { propuestas: [], reuniones: [], fallo: 'tanda ' + (gi + 1) + ' de ' + tandas.length + ': ' + (d.motivo || 'sin respuesta') };
         try {
           const m = String(texto).match(/\{[\s\S]*\}/);
           const p2 = m ? JSON.parse(m[0]) : null;
-          if (!p2 || !Array.isArray(p2.propuestas)) return { propuestas: [], fallo: 'tanda ' + (gi + 1) + ': la IA no devolvio JSON valido' };
-          return { propuestas: p2.propuestas, fallo: null };
+          if (!p2 || !Array.isArray(p2.propuestas)) return { propuestas: [], reuniones: [], fallo: 'tanda ' + (gi + 1) + ': la IA no devolvio JSON valido' };
+          return { propuestas: p2.propuestas, reuniones: Array.isArray(p2.reuniones) ? p2.reuniones : [], fallo: null };
         } catch (err) {
-          return { propuestas: [], fallo: 'tanda ' + (gi + 1) + ': JSON ilegible' };
+          return { propuestas: [], reuniones: [], fallo: 'tanda ' + (gi + 1) + ': JSON ilegible' };
         }
       }));
       const fallos = resultados.map(function (r) { return r.fallo; }).filter(Boolean);
@@ -1161,7 +1161,26 @@ async function handleRequest(request, env) {
                             cita: String(pr.cita || '').slice(0, 300), clienteSugerido: String(pr.cliente || '').trim() });
         });
       });
-      const salida = { ts: payload.ts || null, days, correos: todos.length, analizados: hilos.length, recortados, fallos: fallos.length, tandas: tandas.length, propuestas, descartes, cacheada: false };
+      // Reuniones acordadas en el texto: propuestas con `hora` (sin fin ni uid), jamas
+      // mezcladas con los eventos de invitacion, que llevan `inicio`/`fin`. El id y el
+      // hilo los pone el worker; el modelo solo aporta lo que dice el correo.
+      const reunionesVistas = new Set();
+      const reuniones = [];
+      resultados.forEach(function (r) {
+        const crudas = (r.reuniones || []).filter(function (x) { return x && Number.isInteger(Number(x.correo)) && numerados[Number(x.correo) - 1]; });
+        _tpReunionesValidas(crudas).forEach(function (x) {
+          const h = numerados[Number(x.correo) - 1];
+          const id = _tpReunionId(h.subject, h.threadId, x.fecha, x.hora);
+          if (reunionesVistas.has(id)) return;
+          reunionesVistas.add(id);
+          reuniones.push({ id: id, titulo: String(x.titulo || '').trim().slice(0, 160) || String(h.subject || '').slice(0, 160),
+                           fecha: x.fecha, hora: x.hora,
+                           enlace: /^https?:\/\//i.test(String(x.enlace || '').trim()) ? String(x.enlace).trim().slice(0, 300) : '',
+                           cita: String(x.cita).trim().slice(0, 300), de: h.from || '', fechaCorreo: h.date || '',
+                           hiloId: _tpHiloId(h.subject, h.threadId) });
+        });
+      });
+      const salida = { ts: payload.ts || null, days, correos: todos.length, analizados: hilos.length, recortados, fallos: fallos.length, tandas: tandas.length, propuestas, reuniones, descartes, cacheada: false };
       // Una respuesta con tandas caidas no se cachea: el proximo pedido reintenta.
       if (!fallos.length) {
         try { await env.LBP_KV.put(cacheKey, JSON.stringify(salida), { expirationTtl: 172800 }); } catch (err) { /* sin cache, igual responde */ }
@@ -2044,9 +2063,17 @@ const TP_SP = 'Eres el asistente de LB Planner, la app de Pepe (gerente de Ventu
   '- Si un correo no deja ningun pendiente de Pepe, omitelo. Es normal devolver pocas propuestas o ninguna.\n' +
   '- NUNCA inventes. "cita" es una frase textual copiada del correo que justifica el pendiente.\n' +
   '- "cliente" es la tienda o franquicia de la que habla (Mango, CK, Fogo, etc.) o vacio si no hay.\n\n' +
+  'REUNIONES: aparte de los pendientes, si en el texto de un hilo Pepe y otra persona ACORDARON un dia y una hora ' +
+  'para verse o hablar ("nos vemos el jueves a las 4", "te llamo manana a las 10"), devolvelo en "reuniones". ' +
+  'Cada una: "correo" (N), "titulo" corto, "fecha" YYYY-MM-DD, "hora" HH:MM en 24 horas, "enlace" (la URL textual ' +
+  'de la videollamada si el correo trae una, o vacio) y "cita": la oracion textual del correo que dice el dia y la hora. ' +
+  'Los dias relativos ("el jueves", "manana") se resuelven contra la FECHA del mensaje que los dice. ' +
+  'Si falta el dia o la hora, o solo se propone sin que nadie confirme, NO la devuelvas. NUNCA inventes una hora: ' +
+  'sin "cita" textual no hay reunion. Si el correo ya es una invitacion de calendario, tampoco.\n\n' +
   'Responde SOLO con JSON, sin texto antes ni despues: ' +
-  '{"propuestas":[{"correo":N,"titulo":"...","cita":"...","cliente":"..."}]}. ' +
-  'Si no hay nada: {"propuestas":[]}.';
+  '{"propuestas":[{"correo":N,"titulo":"...","cita":"...","cliente":"..."}],' +
+  '"reuniones":[{"correo":N,"titulo":"...","fecha":"YYYY-MM-DD","hora":"HH:MM","enlace":"...","cita":"..."}]}. ' +
+  'Si no hay nada: {"propuestas":[],"reuniones":[]}.';
 
 // Espejo de normalize_subject del puente (ventura_bridge.py): minusculas,
 // UN solo prefijo re|res|fwd|rv con espacios opcionales despues de los dos
@@ -2055,6 +2082,28 @@ function _tpHiloId(subject, threadId) {
   const s = String(subject || '').toLowerCase().replace(/^(re|res|fwd|rv)\s*:\s*/i, '').trim();
   if (!s || s === '(sin asunto)') return 'msg:' + threadId;
   return 'hilo:' + s;
+}
+
+// Id de una reunion propuesta desde el texto: lo arma el worker, nunca el modelo.
+// Lleva fecha y hora para que decidir una hora del hilo no silencie otra.
+function _tpReunionId(subject, threadId, fecha, hora) {
+  return _tpHiloId(subject, threadId) + ':' + fecha + ':' + hora;
+}
+
+// Una reunion propuesta solo pasa con fecha real del calendario, hora HH:MM en
+// rango y una cita textual del correo: sin cita no hay propuesta, y eso impide
+// que una hora inventada llegue a la app.
+function _tpReunionesValidas(lista) {
+  if (!Array.isArray(lista)) return [];
+  return lista.filter(function (r) {
+    if (!r || typeof r !== 'object') return false;
+    const f = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(r.fecha || ''));
+    if (!f) return false;
+    const d = new Date(Date.UTC(+f[1], +f[2] - 1, +f[3]));
+    if (d.getUTCFullYear() !== +f[1] || d.getUTCMonth() !== +f[2] - 1 || d.getUTCDate() !== +f[3]) return false;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(r.hora || ''))) return false;
+    return typeof r.cita === 'string' && r.cita.trim().length > 0;
+  });
 }
 
 // Prompt de extraccion de campanas desde el correo. Cada regla nace de un
