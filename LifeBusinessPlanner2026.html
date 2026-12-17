@@ -5853,6 +5853,15 @@ var defaultTaskAlarm = function defaultTaskAlarm() {
     vibration: 'long'
   };
 };
+// Las cinco pestanas de la pantalla de Tareas filtran por estado EXACTO. Una
+// tarea con cualquier otro estado no saldria en ninguna: quedaria contada en
+// el encabezado ("N tasks pending") y no se veria en ningun lado. En vez de
+// perderla, se la muestra en la bandeja de entrada. Esto NO cambia el dato
+// guardado, solo donde se lo ve. Auditoria 17-dic-2026.
+var _LBP_ESTADOS_CON_PESTANA = ['INBOX', 'HIGH_PRIORITY', 'SOMEDAY', 'IN_PROGRESS', 'DONE'];
+var _lbpPestanaDeTarea = function _lbpPestanaDeTarea(estado) {
+  return _LBP_ESTADOS_CON_PESTANA.indexOf(estado) === -1 ? 'INBOX' : estado;
+};
 var _defaultTaskForm = function _defaultTaskForm() {
   return {title:'',description:'',status:'INBOX',priority:'MEDIUM',dueDate:tomorrowStr(),estimatedHours:'',projectId:'',clientId:'',attachments:[],category:'Work',tags:[],alarm:defaultTaskAlarm()};
 };
@@ -6473,7 +6482,7 @@ var ReadOnlyAttachments = function ReadOnlyAttachments(_ref_roa) {
             d.date&&d.date.match(/^\d{4}-\d{2}-\d{2}$/)&&/*#__PURE__*/React.createElement("button",{
               className:"btn btn-primary btn-sm",style:{fontSize:10,padding:'2px 8px'},
               onClick:function(){
-                var newTask={id:'t_'+Math.random().toString(36).slice(2),title:d.description,dueDate:d.date,status:'TODO',priority:'MEDIUM',createdAt:Date.now()};
+                var newTask={id:'t_'+Math.random().toString(36).slice(2),title:d.description,dueDate:d.date,status:'INBOX',priority:'MEDIUM',createdAt:Date.now()};
                 if(window._getDataGlobal&&window._setDataGlobal){var dd=window._getDataGlobal();var tasks=(dd.tasks||[]).concat([newTask]);window._setDataGlobal(Object.assign({},dd,{tasks:tasks}));}
                 if(window._addToastGlobal)window._addToastGlobal({id:''+Date.now(),title:'✅ Tarea creada',body:d.description});
               }
@@ -6914,7 +6923,7 @@ var MediaAttachments = function MediaAttachments(_ref10) {
           d.date&&d.date.match(/^\d{4}-\d{2}-\d{2}$/)&&/*#__PURE__*/React.createElement("button",{
             className:"btn btn-primary btn-sm",style:{fontSize:10,padding:'2px 8px'},
             onClick:function(){
-              var newTask={id:'t_'+Math.random().toString(36).slice(2),title:d.description,dueDate:d.date,status:'TODO',priority:'MEDIUM',createdAt:Date.now()};
+              var newTask={id:'t_'+Math.random().toString(36).slice(2),title:d.description,dueDate:d.date,status:'INBOX',priority:'MEDIUM',createdAt:Date.now()};
               if(window._getDataGlobal&&window._setDataGlobal){var dd=window._getDataGlobal();var tasks=(dd.tasks||[]).concat([newTask]);window._setDataGlobal(Object.assign({},dd,{tasks:tasks}));}
               if(window._addToastGlobal)window._addToastGlobal({id:''+Date.now(),title:'\u2705 Tarea creada',body:d.description});
             }
@@ -9980,7 +9989,7 @@ var TasksScreen = function TasksScreen(_ref21) {
         return true;
       }).filter(function(t){ return tCatFilter === 'All' || (t.category||'') === tCatFilter; })
     : allTasks.filter(function (t) {
-        return t.status === tab && (tCatFilter === 'All' || (t.category || '') === tCatFilter);
+        return _lbpPestanaDeTarea(t.status) === tab && (tCatFilter === 'All' || (t.category || '') === tCatFilter);
       });
   var save = function save() {
     if (!form.title) return;
@@ -10036,9 +10045,11 @@ var TasksScreen = function TasksScreen(_ref21) {
       'LOW': '#03A9F4'
     }[p] || '#6B3FA0';
   };
-  var statusCounts = ['INBOX', 'HIGH_PRIORITY', 'SOMEDAY', 'IN_PROGRESS', 'DONE'].reduce(function (acc, s) {
+  var statusCounts = _LBP_ESTADOS_CON_PESTANA.reduce(function (acc, s) {
     acc[s] = allTasks.filter(function (t) {
-      return t.status === s;
+      // Misma regla que el filtro de abajo: el numero y la lista no pueden
+      // discrepar, o la pestana diria 1 y mostraria 2.
+      return _lbpPestanaDeTarea(t.status) === s;
     }).length;
     return acc;
   }, {});
