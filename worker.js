@@ -440,6 +440,80 @@ async function handleRequest(request, env) {
       return json({ ok: true, total: merged.length, wasEmpty: existing.length === 0 });
     }
 
+    // GET /podar-registro?key=&dias=30&aplicar=1
+    // Saca del registro los espacios de sincronizacion que ya no se usan.
+    //
+    // El registro manda en todo el sistema: el cron SOLO respalda y dispara
+    // alarmas de las claves que estan ahi, el asistente elige entre ellas y
+    // /briefing con el secreto compartido tambien. Al 17-dic-2026 tiene cuatro
+    // entradas y UN solo espacio vivo, asi que cada pasada del asistente y cada
+    // briefing bajan y parsean tres blobs (del orden de 9 MB de JSON) para
+    // quedarse con uno. Este repo ya se quedo dos veces sin aviso por un tick
+    // del cron que hacia demasiado.
+    //
+    // Podar es sacar entradas del REGISTRO, nunca borrar un blob: el dato se
+    // queda donde esta con su propio vencimiento, y si ese equipo vuelve a
+    // sincronizar registerSyncKey lo mete de nuevo solo. Por eso esta operacion
+    // se puede equivocar sin costo. Por defecto es un ENSAYO: hay que pedir
+    // aplicar=1 para que toque el registro.
+    //
+    // No usa KV.list(): son 1.000 al dia y este repo ya se quedo sin ellas una
+    // vez. Se resuelve leyendo el registro y los blobs, que son lecturas.
+    if (p === '/podar-registro' && request.method === 'GET') {
+      const pKey = url.searchParams.get('key') || '';
+      if (!pKey) return json({ error: 'missing key' }, 400);
+      if (!(await _syncKeyValida(env, pKey))) return json({ error: 'invalid key' }, 401);
+      const aplicar = url.searchParams.get('aplicar') === '1';
+      // Entre 7 y 365 dias. El piso evita que un corte de cero vacie el registro
+      // de un golpe; el techo, que un numero absurdo desactive la poda sin que
+      // se note.
+      const dias = Math.min(Math.max(parseInt(url.searchParams.get('dias') || '30', 10) || 30, 7), 365);
+      const motivos = { sinBlob: 0, sinGuardado: 0, viejos: 0 };
+      let registro = [];
+      try { registro = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]'); } catch (err) { registro = []; }
+      if (!Array.isArray(registro)) registro = [];
+      if (!registro.length) {
+        return json(Object.assign({ ok: true, ensayo: !aplicar, dias, enRegistro: 0, ilegibles: 0, motivos },
+          aplicar ? { podados: 0, quedan: 0 } : { podarian: 0, quedarian: 0 }));
+      }
+      const corte = Date.now() - dias * 86400000;
+      let ilegibles = 0;
+      const estado = [];
+      for (const k of registro) {
+        let raw = null, roto = false;
+        try { raw = await env.LBP_KV.get('data:' + k); } catch (err) { roto = true; }
+        if (roto) { ilegibles++; estado.push({ k, ms: 0, muerto: false }); continue; }
+        if (!raw) { estado.push({ k, ms: 0, muerto: true, motivo: 'sinBlob' }); continue; }
+        let ms = 0;
+        try { ms = Number((JSON.parse(raw) || {})._cloudSaveTime) || 0; }
+        catch (err) {
+          // No poder leerlo no es prueba de que este muerto. Podar por eso
+          // seria el mismo error que los hallazgos 8 y 9: convertir "no pude
+          // leer" en "no hay nada".
+          ilegibles++; estado.push({ k, ms: 0, muerto: false }); continue;
+        }
+        if (!ms) { estado.push({ k, ms: 0, muerto: true, motivo: 'sinGuardado' }); continue; }
+        estado.push({ k, ms, muerto: ms < corte, motivo: 'viejos' });
+      }
+      // La red: el espacio MAS FRESCO nunca se poda, tenga la edad que tenga.
+      // Si todo pareciera muerto (un reloj corrido, blobs raros), vaciar el
+      // registro apagaria los respaldos y las alarmas de golpe.
+      if (!estado.some(function (e) { return !e.muerto; })) {
+        let mejor = estado[0];
+        for (const e of estado) if (e.ms > mejor.ms) mejor = e;
+        mejor.muerto = false;
+      }
+      const podar = estado.filter(function (e) { return e.muerto; });
+      podar.forEach(function (e) { motivos[e.motivo]++; });
+      const quedan = estado.filter(function (e) { return !e.muerto; }).map(function (e) { return e.k; });
+      if (aplicar && podar.length) await env.LBP_KV.put('synckeys_registry', JSON.stringify(quedan));
+      // Cuenta y motivos, NUNCA las claves: una clave robada no puede entregar
+      // las otras (mismo criterio que /rebuild-registry y /backup-log).
+      return json(Object.assign({ ok: true, ensayo: !aplicar, dias, enRegistro: registro.length, ilegibles, motivos },
+        aplicar ? { podados: podar.length, quedan: quedan.length }
+                : { podarian: podar.length, quedarian: quedan.length }));
+    }
+
     // GET /debug-smart?key=  \u2192  shows what smart notifications would fire NOW (no push sent)
     // GET /force-smart?key=&type=  ->  corre el MISMO camino que el cron, a demanda.
     // Sirve para reproducir el envio del briefing sin esperar a las 12:00 UTC.
@@ -1801,7 +1875,15 @@ async function anotarQuienEscribe(env, syncKey, equipo, request) {
 }
 
 async function registerSyncKey(env, syncKey) {
-  const registry = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]');
+  // Un registro que no sea una lista se trata como vacio, no como un error. Sin
+  // esto, .includes lanzaba y el error subia hasta _syncKeyValida, que lo leia
+  // como "clave invalida": un registro corrupto dejaba a TODOS los equipos
+  // afuera de todas las rutas con clave, y encima impedia que el primer /sync
+  // lo arreglara. Asi, en cambio, el proximo equipo que sincronice lo rehace
+  // (y /rebuild-registry recupera el resto). Auditoria 17-dic-2026.
+  let registry = [];
+  try { registry = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]'); } catch (err) { registry = []; }
+  if (!Array.isArray(registry)) registry = [];
   if (!registry.includes(syncKey)) {
     registry.push(syncKey);
     await env.LBP_KV.put('synckeys_registry', JSON.stringify(registry));
