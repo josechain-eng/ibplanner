@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.10';
+  window.LBP_VERSION = '6.11';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -1824,15 +1824,51 @@
   // Items that exist only in local (not yet pushed) are preserved.
   // force=true  → user clicked "Pull from Cloud" — skip INITIAL_DATA guard
   // force=false → auto-pull; skip only if local has real data and cloud is empty
+  // Alta del equipo. La app, al arrancar, SOLO baja; sube recien cuando editas
+  // algo. Desde la auditoria del 16-dic-2026 el worker exige que la clave este en
+  // el registro, y una clave nueva no entra hasta la primera subida: sin esto, en
+  // un equipo recien instalado el asistente y el dictado contestan "clave
+  // invalida", y el cron tampoco lo respalda (solo respalda las del registro).
+  //
+  // bajadaOk es el seguro, y es LO IMPORTANTE de esta funcion: solo se sube
+  // cuando la nube CONTESTO y dijo que esta clave no tiene nada. Si la bajada
+  // fallo por red, subir los datos locales podria pisar un blob real.
+  window._lbpAltaHecha = false;
+  window._lbpAltaDeEquipo = function(syncKey, bajadaOk) {
+    if (!bajadaOk) return false;            // la nube no contesto: no se toca nada
+    if (!syncKey) return false;
+    if (window._lbpAltaHecha) return false; // una sola vez por carga
+    window._lbpAltaHecha = true;
+    var local = {};
+    try { local = JSON.parse(localStorage.getItem('lbp2026_data') || '{}'); } catch (_e) {}
+    var saveTime = Date.now();
+    local._cloudSaveTime = saveTime;
+    try { localStorage.setItem('lbp_last_save', String(saveTime)); } catch (_e) {}
+    _workerFetch('/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ syncKey: syncKey, data: local, equipo: window._lbpEquipo() })
+    }).then(function(r) {
+      console.log('[LBP ALTA] equipo dado de alta en la nube:', r && r.status);
+    });
+    return true;
+  };
+
   window._cloudPull = function(onDone, force) {
     var syncKey = localStorage.getItem('lbp_sync_key');
     // _lbpCloudPullDone: la senal que espera la primera lectura de Outlook (ver
     // window._alPrimerPullDeNube). Sin configuracion no hay nada que esperar.
     if (!syncKey || !window.LBP_WORKER_URL) { window._lbpCloudPullDone = true; if (onDone) onDone(false, 'missing config'); return; }
+    var _bajadaOk = false;
     _workerFetch('/sync?key=' + encodeURIComponent(syncKey))
-      .then(function(res) { return res && res.json(); })
+      .then(function(res) { _bajadaOk = !!(res && res.ok); return res && res.json(); })
       .then(function(json) {
-        if (!json || !json.data) { if (onDone) onDone(false, 'no data in cloud yet'); return; }
+        if (!json || !json.data) {
+          // Contesto bien y esta clave no tiene blob: equipo nuevo, se da de alta.
+          window._lbpAltaDeEquipo(syncKey, _bajadaOk);
+          if (onDone) onDone(false, 'no data in cloud yet');
+          return;
+        }
         // Guard: cloud has never been saved and local has data → skip (new device protection)
         if (!force && !json.data._cloudSaveTime && !!localStorage.getItem('lbp2026_data')) {
           if (onDone) onDone(false, 'cloud has no save timestamp — skipping to protect local data');
