@@ -1568,17 +1568,33 @@ M\u00e1ximo 6 items por lista. S\u00e9 conciso y espec\u00edfico.`;
     if (p === '/briefing' && request.method === 'GET') {
       const bKey = url.searchParams.get('key') || '';
       if (!bKey) return json({ error: 'missing key' }, 400);
-      if (!(await _syncKeyValida(env, bKey))) return json({ error: 'invalid key' }, 401);
+      // Dos preguntas distintas, dos respuestas distintas. Antes pedia la clave
+      // y despues la ignoraba: recorria el registro entero y devolvia el blob
+      // mas fresco de CUALQUIER equipo, asi que con la clave de un espacio te
+      // contestaba con los datos de otro. Auditoria 17-dic-2026.
+      //  - clave de sincronizacion -> los datos de ESE espacio, y solo esos.
+      //  - secreto compartido entre los dos workers -> "los datos actuales de
+      //    Pepe", el blob mas fresco del registro. Lo usa el worker del
+      //    briefing diario, que no tiene ninguna clave de equipo: sin este
+      //    camino su seccion de LB Planner sale vacia (y asi salio desde que la
+      //    ruta empezo a pedir clave, el 16-dic).
+      const esHermano = !!env.BRIEFING_KEY && _igualConstante(bKey, env.BRIEFING_KEY);
+      if (!esHermano && !(await _syncKeyValida(env, bKey))) return json({ error: 'invalid key' }, 401);
       const now = Date.now();
-      const registry = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]');
-      if (!registry.length) return json({ error: 'no registry found \u2014 open the app first' }, 404);
+      let espacios;
+      if (esHermano) {
+        espacios = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]');
+        if (!espacios.length) return json({ error: 'no registry found \u2014 open the app first' }, 404);
+      } else {
+        espacios = [bKey];
+      }
 
       // Pick the freshest data blob across all devices
       let bestData = null;
       let bestTime = 0;
       let totalAlarms = 0;
 
-      for (const syncKey of registry) {
+      for (const syncKey of espacios) {
         const raw = await env.LBP_KV.get(`data:${syncKey}`);
         if (raw) {
           const parsed = JSON.parse(raw);
