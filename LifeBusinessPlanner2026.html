@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.12';
+  window.LBP_VERSION = '6.13';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -24742,7 +24742,7 @@ var App = function App() {
           title: "Health & Wellness",
           icon: "\uD83D\uDC9A",
           navigate: navigate,
-          modules: [['journal', 'Journal', '📓', '#6B3FA0', 'Daily reflections'], ['habits', 'Habit Tracker', '🔄', '#4CAF50', 'Build daily habits'], ['workout', 'Workout Planner', '🏋️', '#9C27B0', 'Log workouts'], ['recipes', 'Recipes & Groceries', '🍽', '#FF9800', 'Meal planning'], ['medication', 'Medication Tracker', '💊', '#F44336', 'Track medications'], ['skin', 'Skin Tracker', '✨', '#E91E63', 'Skin health log']]
+          modules: [['journal', 'Journal', '📓', '#6B3FA0', 'Daily reflections'], ['habits', 'Habit Tracker', '🔄', '#4CAF50', 'Build daily habits'], ['workout', 'Workout Planner', '🏋️', '#9C27B0', 'Log workouts'], ['recipes', 'Recipes & Groceries', '🍽', '#FF9800', 'Meal planning'], ['medication', 'Medication Tracker', '💊', '#F44336', 'Track medications']]
         });
       case 'chat':
         return /*#__PURE__*/React.createElement(ChatScreen, props);
@@ -24826,7 +24826,15 @@ var App = function App() {
     className: "main-area"
   }, /*#__PURE__*/React.createElement("nav", {
     className: "sidebar"
-  }, navGroups.map(function (g) {
+  },
+  // Los comandos del menu de Herramientas (los que empiezan con "__") NO son
+  // pantallas: aca abajo hay un bloque escrito a mano que los ejecuta. Si el
+  // recorrido tambien los dibujara, saldrian dos veces y la primera copia
+  // llamaria a navigate('__informe1'), que no es una pantalla: renderPage
+  // caeria en su `default` y te dejaria en el Dashboard sin hacer el informe.
+  navGroups.filter(function (g) {
+    return !(g.items || []).some(function (it) { return String(it[0]).indexOf('__') === 0; });
+  }).map(function (g) {
     return /*#__PURE__*/React.createElement("div", {
       key: g.label
     }, /*#__PURE__*/React.createElement("div", {
