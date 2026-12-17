@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.13';
+  window.LBP_VERSION = '6.14';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -22569,7 +22569,14 @@ var DespachosCorreo = function DespachosCorreo(props) {
   var filaPuente = pv ? React.createElement('div',{key:'pt',
     style:{fontSize:10,fontWeight:pv.rojo?800:400,color:pv.rojo?'#ef4444':'var(--text-dim)',marginBottom:6}},
     pv.texto + (pv.note ? ' ' + pv.note : '')) : null;
-  var soloPuente = function(){ return (pv && pv.alerta) ? caja([filaPuente, releer('r')]) : null; };
+  // El servidor no pudo leer tus despachos para darselos al modelo. Lo que sigue
+  // NO trae vinculos aunque los correos sean de despachos tuyos: sin ese aviso
+  // se lee igual que "ninguno de estos correos es de un despacho tuyo"
+  // (hallazgo 8 de la auditoria). Se dibuja aunque no haya ni un hilo.
+  var ctxAviso = (puente && puente.ctxFallo) ? React.createElement('div',{key:'cf',
+    style:{fontSize:11,padding:'7px 9px',borderRadius:8,background:'#F59E0B22',color:'#F59E0B',marginBottom:6}},
+    '⚠ ' + puente.ctxFallo + '. Tocá ↻ para reintentar.') : null;
+  var soloPuente = function(){ return ((pv && pv.alerta) || ctxAviso) ? caja([filaPuente, ctxAviso, releer('r')]) : null; };
   if (!items || !items.length) return soloPuente();
   if (!calc) return caja(React.createElement('div',{style:{fontSize:11,color:'var(--text-dim)'}},'No pude interpretar la respuesta de los correos de despachos.'));
   var pend = calc.pend, vistas = calc.vistas, desc = calc.desc;
@@ -22584,6 +22591,7 @@ var DespachosCorreo = function DespachosCorreo(props) {
   var cadena = function(x){ return typeof x === 'string' ? x : ''; };
   return caja([
     filaPuente,
+    ctxAviso,
     pend.map(function(it,i){
       var v = vistas[i];
       var cli = v.imp ? clientes.filter(function(c){return c && c.id===v.imp.clientId;})[0] : null;
@@ -22790,6 +22798,7 @@ var TareasPropuestas = function TareasPropuestas(props) {
         if (!res || res.error) { setLote(null); setErr((res && res.error) || 'No pude leer el correo.'); return; }
         setLote({propuestas:res.propuestas||[], correos:res.correos||0, descartes:res.descartes||[], ts:res.ts||null,
           analizados:res.analizados||0, recortados:res.recortados||0, fallos:res.fallos||0, tandas:res.tandas||0,
+          ctxFallo:res.ctxFallo||'',
           reuniones:Array.isArray(res.reuniones)?res.reuniones:[], estadoReuniones:window._rpEstadoReuniones(res, Date.now())});
       })
       .catch(function(){ setFase(''); setLote(null); setErr('Error de red al leer el correo.'); });
@@ -22908,6 +22917,11 @@ var TareasPropuestas = function TareasPropuestas(props) {
         '⚠ La IA falló en '+lote.fallos+' de '+lote.tandas+' tandas: parte de tus correos no se leyó y esta lista puede estar incompleta. Tocá ↻ para reintentar.') : null,
       lote && lote.recortados>0 ? React.createElement('div',{style:{fontSize:11,padding:'7px 9px',borderRadius:8,background:'#F59E0B22',color:'#F59E0B',marginBottom:8}},
         '⚠ Leí los '+lote.analizados+' hilos más recientes; '+lote.recortados+' más viejos de la ventana quedaron sin leer.') : null,
+      // El servidor no pudo leer tus tareas para pasarle al modelo la lista de lo
+      // ya cubierto. Sin este aviso, las propuestas repetidas parecen un error
+      // de criterio y no lo que son (hallazgo 9 de la auditoría).
+      lote && lote.ctxFallo ? React.createElement('div',{style:{fontSize:11,padding:'7px 9px',borderRadius:8,background:'#F59E0B22',color:'#F59E0B',marginBottom:8}},
+        '⚠ '+lote.ctxFallo+'. Tocá ↻ para reintentar.') : null,
       aviso ? React.createElement('div',{style:{fontSize:11,color:'var(--text-dim)',marginBottom:8}},aviso) : null,
       pendientes.length===0 ? React.createElement('div',{style:{fontSize:12,color:'var(--text-dim)',padding:'4px 0 8px'}},
         sinPuente ? 'No sé si hay propuestas: todavía no hay correos publicados.' :

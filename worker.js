@@ -1116,7 +1116,11 @@ async function handleRequest(request, env) {
       }
       // Titulos de tareas de los ultimos 60 dias (abiertas y cerradas): sirven
       // de ejemplo de estilo y de lista de lo ya cubierto.
-      let titulos = [];
+      // Hallazgo 9 de la auditoria del 16-dic-2026, hermano del 8: si esta
+      // lectura falla, el modelo pierde la lista de lo ya cubierto y te propone
+      // cosas que ya tenes, sin que nada lo diga. Ahora se dice, y la respuesta
+      // degradada no se cachea dos dias.
+      let titulos = [], ctxFallo = '';
       try {
         const blob = await env.LBP_KV.get('data:' + syncKey);
         const dentro = Date.now() - 60 * 86400000;
@@ -1128,7 +1132,10 @@ async function handleRequest(request, env) {
           if (isNaN(f)) f = Date.parse(t.dueDate || '');
           return !isNaN(f) && f >= dentro;
         }).map(function (t) { return String(t.title).slice(0, 120); }).slice(-150);
-      } catch (err) { titulos = []; }
+      } catch (err) {
+        titulos = [];
+        ctxFallo = 'no pude leer tus tareas recientes, asi que puede proponerte algo que ya tenes';
+      }
       const contexto = 'TAREAS DE PEPE DE LOS ULTIMOS 60 DIAS (estilo y lo ya cubierto):\n' +
         (titulos.length ? titulos.map(function (t) { return '- ' + t; }).join('\n') : '(ninguna)') + '\n\n';
       // Cada hilo con TODOS sus mensajes, del mas viejo al mas nuevo. Un hilo
@@ -1216,9 +1223,10 @@ async function handleRequest(request, env) {
                            hiloId: _tpHiloId(h.subject, h.threadId) });
         });
       });
-      const salida = { ts: payload.ts || null, days, correos: todos.length, analizados: hilos.length, recortados, fallos: fallos.length, tandas: tandas.length, propuestas, reuniones, descartes, cacheada: false };
-      // Una respuesta con tandas caidas no se cachea: el proximo pedido reintenta.
-      if (!fallos.length) {
+      const salida = { ts: payload.ts || null, days, correos: todos.length, analizados: hilos.length, recortados, fallos: fallos.length, tandas: tandas.length, propuestas, reuniones, descartes, ctxFallo: ctxFallo, cacheada: false };
+      // Una respuesta con tandas caidas no se cachea: el proximo pedido
+      // reintenta. Con el contexto caido, tampoco (hallazgo 9).
+      if (!fallos.length && !ctxFallo) {
         try { await env.LBP_KV.put(cacheKey, JSON.stringify(salida), { expirationTtl: 172800 }); } catch (err) { /* sin cache, igual responde */ }
       }
       return json(salida, 200);
@@ -2859,17 +2867,37 @@ async function _despachoUpdates(env, url) {
   if (!hilos.length) return { ts: payload.actualizado || null, calculadoEl: new Date().toISOString(), analizados: 0, recortados: 0, fallos: 0, tandas: 0, hilos: [], cacheada: false, note: 'Sin hilos de despachos publicados.' };
   // Contexto: los despachos que ya existen y los nombres de operacion del calculo.
   let imports = [], clientes = {}, operaciones = [];
+  // Hallazgo 8 de la auditoria del 16-dic-2026. Estas dos lecturas fallaban en
+  // la direccion segura pero CALLADAS: sin tus despachos la lista que ve el
+  // modelo queda vacia, no puede proponer ningun vinculo (y el validador
+  // tampoco se lo aceptaria, porque ctxValida.importIds tambien quedo vacio), y
+  // la tarjeta muestra los hilos pelados. Eso se lee igual que "ninguno de
+  // estos correos es de un despacho tuyo". Ahora se dice, y ademas una lectura
+  // degradada NO se cachea: antes se guardaba dos dias, asi que un corte de un
+  // segundo dejaba la tarjeta sin vinculos hasta pasado manana y "refrescar"
+  // devolvia la misma copia degradada.
+  const ctxFallos = [];
   try {
     const blob = await env.LBP_KV.get('data:' + syncKey);
     const d = blob ? JSON.parse(blob) : {};
-    imports = (Array.isArray(d.imports) ? d.imports : []).filter(function (i) { return i && i.id; });
-    (Array.isArray(d.clients) ? d.clients : []).forEach(function (c) { if (c && c.id) clientes[c.id] = c.businessName || c.name || ''; });
-  } catch (err) { imports = []; }
+    const imps = (Array.isArray(d.imports) ? d.imports : []).filter(function (i) { return i && i.id; });
+    const cls = {};
+    (Array.isArray(d.clients) ? d.clients : []).forEach(function (c) { if (c && c.id) cls[c.id] = c.businessName || c.name || ''; });
+    // Se asignan al final, juntos: asi no existe el estado a medias y no hace
+    // falta una linea de limpieza en el catch que ninguna prueba pueda alcanzar.
+    imports = imps; clientes = cls;
+  } catch (err) {
+    ctxFallos.push('no pude leer tus despachos, asi que esta lectura no propone ningun vinculo');
+  }
   try {
     const f = await env.LBP_KV.get('despfondos:' + syncKey);
     const lista = f ? (JSON.parse(f).operaciones || []) : [];
     operaciones = lista.map(function (o) { return o && o.operacion; }).filter(function (o) { return typeof o === 'string' && o; }).slice(0, 60);
-  } catch (err) { operaciones = []; }
+  } catch (err) {
+    operaciones = [];
+    ctxFallos.push('no pude leer las operaciones del calculo de fondos, asi que esta lectura no propone ninguna');
+  }
+  const ctxFallo = ctxFallos.join('; ');
   const ctxPrompt = { imports: imports, clientes: clientes, operaciones: operaciones };
   const ctxValida = { importIds: imports.map(function (i) { return i.id; }), operaciones: operaciones, hoy: hoy };
   const tandas = [];
@@ -2893,9 +2921,10 @@ async function _despachoUpdates(env, url) {
   // calculadoEl: la hora (ISO, instante real) en que SE ANALIZO; la lectura cacheada la conserva.
   // El cliente la usa para decidir si vuelve a pedir (mas de 3 horas).
   const salida = { ts: payload.actualizado || null, calculadoEl: new Date().toISOString(), analizados: hilos.length, recortados: recortados, fallos: fallos.length, tandas: tandas.length,
-                   descartes: fallos, hilos: [].concat.apply([], resultados.map(function (r) { return r.hilos; })), cacheada: false };
-  // Con una tanda caida no se cachea: el proximo pedido reintenta.
-  if (!fallos.length) {
+                   descartes: fallos, ctxFallo: ctxFallo, hilos: [].concat.apply([], resultados.map(function (r) { return r.hilos; })), cacheada: false };
+  // Con una tanda caida no se cachea: el proximo pedido reintenta. Con el
+  // contexto caido, tampoco: ver el comentario del hallazgo 8 mas arriba.
+  if (!fallos.length && !ctxFallo) {
     try { await env.LBP_KV.put(cacheKey, JSON.stringify(salida), { expirationTtl: 172800 }); } catch (err) { /* sin cache, igual responde */ }
   }
   return salida;
