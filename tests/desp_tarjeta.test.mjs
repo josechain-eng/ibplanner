@@ -21,7 +21,7 @@ const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const win = {};
 for (const n of ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
-  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despGuardar', '_despPatch', '_despPuente', '_despNovedades']) {
+  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despEtiqueta', '_despNombre', '_despGuardar', '_despPatch', '_despPuente', '_despNovedades']) {
   new Function('window', '_impAutoriz', '_impHoy', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy);
 }
 const BLOQUE = corte('var DespachosCorreo = function DespachosCorreo(props) {', '\n};\n');
@@ -103,7 +103,7 @@ test('sin hilos nuevos, la tarjeta no aparece', () => {
 test('el porque del vinculo se muestra', () => {
   const t = textos(tarjeta(datos(), hilo())).join('\n');
   assert.ok(t.includes('CMI187 = Hugo Boss, September 26'));
-  assert.ok(t.includes('despacho del 2026-11-20'));
+  assert.ok(t.includes('Despacho del 20/11/2026'), 'el despacho se nombra como lo nombra Pepe: fecha');
 });
 
 test('un hilo sin vinculo lo dice y no escribe campos, pero guarda sus citas', () => {
@@ -131,7 +131,7 @@ test('las citas, el asunto y el porque hostiles salen como TEXTO: ningun nodo in
   }
   const t = textos(arbol);
   assert.ok(t.some(x => x.includes(HOSTIL) && x.includes('“')), 'la cita no sale como texto');
-  assert.ok(t.includes(HOSTIL + 'A'), 'el asunto no sale como texto');
+  assert.ok(t.some(x => x.includes(HOSTIL + 'A')), 'el asunto no sale como texto');
   assert.ok(t.some(x => x.includes(HOSTIL + 'P')), 'el porque no sale como texto');
   assert.ok(t.some(x => x.includes('onerror')));
 });
@@ -477,21 +477,24 @@ test('Cerrar vuelve a la tarjeta sin resultado', () => {
   assert.deepEqual(m.sets, [[3, null]]);
 });
 
-test('la fila muestra la tienda, el asunto, los campos propuestos, la fecha de la cita y la fecha del despacho', () => {
+test('la fila manda con el despacho de Pepe; el codigo del agente y el asunto quedan de referencia', () => {
   const d = datos();
   const t = textos(tarjeta(d, hilo({ asunto: 'ASUNTO-UNICO' }))).join('\n');
-  assert.ok(t.includes('Boss · CMI187'), t);
-  assert.ok(t.includes('ASUNTO-UNICO'));
+  assert.ok(t.includes('Boss'), t);
+  assert.ok(t.includes('Correo CMI187 \u00b7 ASUNTO-UNICO'), 'el codigo y el asunto van juntos, de referencia: ' + t);
   assert.ok(t.includes('etaArica: 2026-12-20'));
   assert.ok(t.includes('2026-12-01'), 'falta la fecha de la cita');
-  assert.ok(t.includes('despacho del 2026-11-20'));
-  // sin la tienda en la lista de clientes, igual se muestra el codigo
-  const sinCli = textos(tarjeta(Object.assign(datos(), { clients: [] }), hilo())).join('\n');
-  assert.ok(sinCli.includes('CMI187') && !sinCli.includes('Boss ·') && !sinCli.includes(' · CMI187'));
-  assert.ok(textos(tarjeta(Object.assign(datos(), { clients: [] }), hilo())).includes('CMI187'), 'sin tienda, el titulo es el codigo y nada mas');
-  assert.ok(textos(tarjeta(datos({ imports: [impBase({ dateDispatch: '' })] }), hilo())).includes('Vínculo propuesto: CMI187 = Hugo Boss, September 26'));
+  assert.ok(t.includes('Despacho del 20/11/2026'), 'el despacho se nombra como lo nombra Pepe: fecha');
+  // sin la tienda en la lista de clientes no se inventa un nombre: el titulo cae a la fecha del despacho
+  const sinCli = textos(tarjeta(Object.assign(datos(), { clients: [] }), hilo()));
+  assert.ok(sinCli.join('\n').includes('Correo CMI187'));
+  // el porque cita "Hugo Boss", asi que se mira el TITULO, no todo el texto
+  assert.ok(!sinCli.some(x => x === 'Boss' || x.indexOf('Boss \u00b7') === 0), 'sin tienda no se inventa el nombre: ' + JSON.stringify(sinCli));
+  assert.ok(sinCli.includes('Despacho 20/11/2026'), 'sin tienda, el titulo es la fecha: ' + JSON.stringify(sinCli));
+  assert.ok(textos(tarjeta(datos({ imports: [impBase({ dateDispatch: '' })] }), hilo()))
+    .includes('Por qu\u00e9 es este despacho: CMI187 = Hugo Boss, September 26'));
   assert.ok(textos(tarjeta(Object.assign(datos(), { clients: undefined }), hilo())).join('\n').includes('CMI187'));
-  assert.ok(textos(tarjeta(Object.assign(datos(), { clients: [{ id: 'cl_boss', name: 'Pepe' }] }), hilo())).join('\n').includes('Pepe · CMI187'));
+  assert.ok(textos(tarjeta(Object.assign(datos(), { clients: [{ id: 'cl_boss', name: 'Pepe' }] }), hilo())).join('\n').includes('Pepe'));
 });
 
 test('_despItems descarta lo que no es un hilo y no se cae con vinculos raros', () => {
@@ -557,12 +560,13 @@ test('el resultado cuenta en singular y plural, y el nombre de la tienda cae al 
   assert.ok(dos.aplicadas.length > 1);
   assert.ok(textos(render(d, ['', null, '', dos])).includes('✅ Guardado: ' + dos.aplicadas.length + ' cambios'));
   const sinNombre = textos(tarjeta(Object.assign(datos(), { clients: [{ id: 'cl_boss' }] }), hilo()));
-  assert.ok(sinNombre.includes(' · CMI187'), JSON.stringify(sinNombre));
-  assert.ok(!sinNombre.some(x => /^\S.* · CMI187$/.test(x)), 'sin nombre no se inventa uno: ' + JSON.stringify(sinNombre));
+  assert.ok(sinNombre.some(x => x.includes('Correo CMI187')), JSON.stringify(sinNombre));
+  // sin nombre de tienda tampoco se inventa uno: el titulo cae a la fecha del despacho
+  assert.ok(sinNombre.includes('Despacho 20/11/2026'), 'sin nombre de tienda, el titulo es la fecha: ' + JSON.stringify(sinNombre));
   const sinEvid = textos(tarjeta(datos(), hilo({ vinculo: { importId: 'imp_1', porque: '' } }))).join('\n');
   assert.ok(sinEvid.includes(': sin evidencia'));
   const sinFecha = datos({ imports: [impBase({ dateDispatch: '' })] });
-  assert.ok(!textos(tarjeta(sinFecha, hilo())).join('\n').includes('despacho del'), 'sin fecha de despacho no hay parentesis');
+  assert.ok(!textos(tarjeta(sinFecha, hilo())).join('\n').includes('Despacho del'), 'sin fecha no se escribe una fecha vacia');
 });
 
 test('una cita sin fecha se muestra sin el guion de fecha', () => {
@@ -654,7 +658,7 @@ test('el item lleva su id, y un item decidido no se pinta', () => {
   const dd = datos({ despDecididos: [dec(it[0].id, 'no')] });
   const arbol = render(dd, ['', it, '', null]);
   assert.ok(botones(arbol, '✗').length === 0, 'una fila descartada no se pinta');
-  assert.ok(!textos(arbol).some(x => x.includes('Boss · CMI187')), 'la fila descartada sigue en el listado');
+  assert.ok(!textos(arbol).some(x => x.includes('Correo CMI187')), 'la fila descartada sigue en el listado');
 });
 
 test('cada fila tiene su ✗: descarta SOLO esa propuesta, sin tocar despachos ni bitacora', () => {
@@ -685,14 +689,14 @@ test('una propuesta descartada se queda quieta; si el correo trae algo distinto,
   const d = datos({ despDecididos: [dec(id0, 'no')] });
   // la MISMA propuesta de hoy: filtrada
   const igual = render(d, ['', win._despItems(res(hilo()), d, HOY), '', null]);
-  assert.ok(!textos(igual).some(x => x.includes('Boss · CMI187')));
+  assert.ok(!textos(igual).some(x => x.includes('Correo CMI187')));
   // el correo trae otra fecha: otro id, vuelve
   const otra = render(d, ['', win._despItems(res(hilo({ campos: { etaArica: '2026-12-22' } })), d, HOY), '', null]);
-  assert.ok(textos(otra).some(x => x.includes('Boss · CMI187')), 'un dato nuevo debe volver a preguntar');
+  assert.ok(textos(otra).some(x => x.includes('Correo CMI187')), 'un dato nuevo debe volver a preguntar');
   // deshecha ('revocada'): vuelve la misma
   const dr = datos({ despDecididos: [dec(id0, 'revocada')] });
   const trasRevocar = textos(render(dr, ['', win._despItems(res(hilo()), dr, HOY), '', null]));
-  assert.ok(trasRevocar.some(x => x.includes('Boss · CMI187')));
+  assert.ok(trasRevocar.some(x => x.includes('Correo CMI187')));
   assert.ok(!trasRevocar.some(x => x.startsWith('Descartadas')), 'una revocada no es una descartada');
 });
 
@@ -1258,4 +1262,58 @@ test('A8: la version es 6.00 o mas nueva', () => {
   const m = HTML.match(/window\.LBP_VERSION = '(\d+)\.(\d+)'/);
   assert.ok(m, 'no encuentro window.LBP_VERSION');
   assert.ok(Number(m[1]) * 1000 + Number(m[2]) >= 6000, 'la version quedo por debajo de 6.00: ' + m[0]);
+});
+
+// ---------- 9. de que se trata cada propuesta (Pepe, 18-dic-2026) ----------
+// Pepe miro la tarjeta y no supo que estaba por aprobar: lo mas grande era el
+// codigo del agente de aduana (CMI187) y debajo el asunto del ultimo correo
+// ("ENVIO NOTA DE COBRANZA", "CONCLUSION CONTEO FISICO"). Eso describe el
+// CORREO, no su mercaderia. El despacho destino estaba en gris de 10px, dentro
+// de la linea del vinculo, y solo como fecha. Son dos idiomas: el, cuando habla
+// de un despacho, dice "fecha (numero de factura)".
+//
+// Ahora manda el despacho, y una nota entre parentesis dice de que se trata.
+
+const sinAutoriz = (o) => datos({ imports: [impBase(Object.assign({ status: 'EN_ADUANA' }, o || {}))] });
+
+test('la nota dice que la propuesta actualiza la ficha del despacho', () => {
+  const d = sinAutoriz();
+  const v = win._despVista(win._despItems(res(hilo({ campos: { bultos: 12 } })), d, HOY)[0], d, HOY);
+  assert.equal(v.nivel, '', 'el caso no discrimina: tambien pide autorizacion');
+  assert.ok(v.aplicadas.some(a => a.campo), 'el caso no discrimina: no escribe ningun campo');
+  assert.match(win._despEtiqueta(v), /actualizar la (tarjeta|ficha) Ship/i);
+});
+
+test('una propuesta que no escribe ningun campo se anuncia como informativa', () => {
+  // Sin campos: deja las citas del correo en la bitacora y escribe el ENLACE
+  // (embarque/operacion), que no es un dato de la mercaderia.
+  const d = sinAutoriz();
+  const v = win._despVista(win._despItems(res(hilo({ campos: {} })), d, HOY)[0], d, HOY);
+  const deLaFicha = v.aplicadas.filter(a => a.campo && a.campo !== 'embarque' && a.campo !== 'operacion');
+  assert.equal(deLaFicha.length, 0, 'el caso no discrimina: escribe ' + JSON.stringify(deLaFicha));
+  assert.ok(v.aplicadas.some(a => a.hecho), 'el caso no discrimina: tampoco guarda citas');
+  assert.match(win._despEtiqueta(v), /informativ/i);
+});
+
+test('si hay que pedir la autorizacion previa, la nota lo dice antes que nada', () => {
+  // Maritimo con ETA a Arica cerca: _impAutoriz pide la AP. Eso es algo que
+  // Pepe tiene que HACER, y manda sobre "va a actualizar la ficha".
+  const d = datos({ imports: [impBase({ etaArica: '2026-12-18' })] });
+  const v = win._despVista(win._despItems(res(hilo({ campos: { bultos: 12 } })), d, HOY)[0], d, HOY);
+  assert.ok(['pedir', 'tarde'].includes(v.nivel), 'el caso no discrimina: nivel=' + v.nivel);
+  const e = win._despEtiqueta(v);
+  assert.match(e, /autorizaci/i, 'tiene que nombrar la autorizacion previa: ' + e);
+  assert.ok(!/actualizar la/i.test(e), 'y no mezclarla con lo otro: ' + e);
+});
+
+test('manda el despacho de Pepe, y el codigo del agente queda de referencia', () => {
+  const d = datos({ imports: [impBase({ season: 'Septiembre 2026', operacion: '20/11/2026 (00172367)' })] });
+  const t = textos(tarjeta(d, hilo()));
+  const titulo = t.find(x => /Boss/.test(x) && /Septiembre 2026/.test(x));
+  assert.ok(titulo, 'el titulo tiene que nombrar la marca y la temporada: ' + JSON.stringify(t.slice(0, 8)));
+  assert.ok(!/CMI187/.test(titulo), 'el codigo del agente no va en el titulo: ' + titulo);
+  const j = t.join('\n');
+  assert.match(j, /20\/11\/2026 \(00172367\)/, 'el despacho se nombra como lo nombra Pepe: fecha (factura)');
+  assert.match(j, /CMI187/, 'el codigo del agente sigue estando, de referencia');
+  assert.match(j, /CMI187 llegada/, 'y el asunto del correo tambien');
 });

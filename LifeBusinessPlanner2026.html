@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.15';
+  window.LBP_VERSION = '6.16';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -3283,6 +3283,27 @@ window._despVista = function(it, data, hoy){
 // Una sola llamada a la compuerta con lo tildado. Devuelve lo que hay que
 // escribir (patch) y si hay algo que escribir: `aplicadas` Y las lapidas, porque
 // un recorte de la bitacora puede cambiar _deletedIds sin tocar aplicadas.
+// De que se trata esta propuesta, en tres palabras (Pepe, 18-dic-2026). Miro la
+// tarjeta y no supo que estaba por aprobar: lo que veia era el asunto del correo
+// ("ENVIO NOTA DE COBRANZA"), que describe el correo y no su mercaderia.
+// Prioridad: lo que el tiene que HACER manda sobre lo que la app va a escribir.
+window._despEtiqueta = function(v){
+  if (!v) return '';
+  if (v.nivel === 'pedir' || v.nivel === 'tarde') return '(hay algo que hacer: la autorizaci\u00f3n previa)';
+  // `embarque` y `operacion` son el ENLACE entre el correo y la ficha, no un dato
+  // de la mercaderia: una propuesta que solo los escribe sigue siendo informativa.
+  if ((v.aplicadas || []).some(function(a){ return a && a.campo && a.campo !== 'embarque' && a.campo !== 'operacion'; }))
+    return '(para actualizar la tarjeta Ship)';
+  return '(informativa: solo guarda lo que dice el correo)';
+};
+// El nombre del despacho como lo nombra Pepe: fecha (numero de factura), nunca IMP-xxx.
+window._despNombre = function(imp){
+  if (!imp) return '';
+  if (typeof imp.operacion === 'string' && imp.operacion) return imp.operacion;
+  var f = typeof imp.dateDispatch === 'string' ? imp.dateDispatch : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(f)) return f.slice(8) + '/' + f.slice(5,7) + '/' + f.slice(0,4);
+  return '';
+};
 window._despGuardar = function(data, items, hoy){
   var acc = (items || []).filter(function(it){ return it && it.incluir; }).map(window._despAccion);
   var r = window._despAplicar(data, acc, hoy);
@@ -22603,13 +22624,20 @@ var DespachosCorreo = function DespachosCorreo(props) {
             onChange:function(){ tocar(it.id,function(x){return Object.assign({},x,{incluir:!x.incluir});}); },
             style:{width:16,height:16,accentColor:'#9C68D6',cursor:'pointer'}}),
           React.createElement('div',{style:{flex:1,fontSize:12,fontWeight:800}},
-            (cli ? (cli.businessName||cli.name||'')+' · ' : '')+cadena(it.ref)),
+            v.imp ? (((cli ? (cli.businessName||cli.name||'') : '') + (cadena(v.imp.season) ? ' · ' + v.imp.season : '')).replace(/^ · /, '')
+                     // sin marca ni temporada no se inventa un nombre: se nombra por su fecha, como hace Pepe
+                     || ('Despacho ' + (window._despNombre(v.imp) || cadena(it.ref))))
+                  : ('Sin despacho · ' + cadena(it.ref))),
           v.ya ? chip('ya aplicado','#4CAF50') : null,
           React.createElement('button',{title:'Descartar esta propuesta',onClick:function(){ decidir(it.id,'no',cadena(it.ref)); },
             style:{minWidth:32,height:32,borderRadius:8,border:'1px solid #ef4444',background:'#ef444422',color:'#ef4444',fontSize:14,fontWeight:800,cursor:'pointer'}},'✗')),
-        cadena(it.asunto) ? React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:4}},it.asunto) : null,
+        React.createElement('div',{style:{fontSize:11,fontWeight:700,color:'#9C68D6',marginBottom:3}}, window._despEtiqueta(v)),
+        (v.imp ? React.createElement('div',{style:{fontSize:11,marginBottom:4}},
+          window._despNombre(v.imp) ? ('Despacho del ' + window._despNombre(v.imp)) : 'Esta ficha no tiene fecha de despacho cargada') : null),
+        React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:4}},
+          'Correo ' + cadena(it.ref) + (cadena(it.asunto) ? ' · ' + it.asunto : '')),
         it.importId ? React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:4}},
-          'Vínculo propuesto'+(v.imp&&v.imp.dateDispatch?' (despacho del '+v.imp.dateDispatch+')':'')+': '+(cadena(it.porque)||'sin evidencia')) :
+          'Por qué es este despacho: '+(cadena(it.porque)||'sin evidencia')) :
           React.createElement('div',{style:{fontSize:10,color:'#F59E0B',marginBottom:4}},'Sin despacho vinculado: solo se guardan las citas.'),
         Object.keys(cs).map(function(k){
           return React.createElement('div',{key:k,style:{fontSize:11,padding:'1px 0 1px 8px'}},k+': '+cs[k]);
