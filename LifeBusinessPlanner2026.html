@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.14';
+  window.LBP_VERSION = '6.15';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -22548,7 +22548,7 @@ var DespachosCorreo = function DespachosCorreo(props) {
   };
   var caja = function(hijos){
     return React.createElement('div',{style:{margin:'10px 12px',padding:12,borderRadius:12,background:'rgba(255,255,255,.05)',border:'1px solid var(--border)'}},
-      React.createElement('div',{style:{fontSize:13,fontWeight:800,marginBottom:8}},'📦 Despachos en tu correo'), hijos);
+      React.createElement('div',{style:{fontSize:13,fontWeight:800,marginBottom:8}},'📦 Ship · Despachos de mercadería para aprobar'), hijos);
   };
   var releer = function(k){
     return React.createElement('button',{key:k,className:'btn btn-secondary',style:{width:'100%',marginTop:6,fontSize:11},onClick:function(){ traer(true); }},'↻ volver a leer');

@@ -195,3 +195,21 @@ test('la app pinta el aviso en las dos tarjetas', async () => {
   assert.match(html, /ctxFallo:res\.ctxFallo\|\|''/, 'la tarjeta de tareas tiene que guardarlo');
   assert.match(html, /lote\.ctxFallo\s*\?\s*React\.createElement/, 'y pintarlo');
 });
+
+// ── el titulo de la tarjeta de despachos ───────────────────────────────────
+
+test('la tarjeta de despachos se llama como pidio Pepe', () => {
+  // Pepe, 18-dic-2026: la confundia con las propuestas de tarea. El titulo
+  // tiene que decir que son DESPACHOS DE MERCADERIA y que se APRUEBAN, porque
+  // es lo unico que se ve antes de tocar nada. Se fija aca para que no vuelva
+  // a quedar en "Despachos en tu correo", que no decia ninguna de las dos cosas.
+  // Se busca DENTRO de la caja de la tarjeta: el emoji solo aparece en varios
+  // sitios del archivo y el primero es el boton de descargar.
+  const html = fs.readFileSync(path.join(import.meta.dirname, '..', 'LifeBusinessPlanner2026.html'), 'utf8');
+  const caja = html.match(/var caja = function\(hijos\)[\s\S]{0,400}?fontWeight:800[^}]*\}\},'([^']+)'/);
+  assert.ok(caja, 'la caja de despachos tiene que tener titulo');
+  assert.match(caja[1], /Ship/, 'tiene que nombrar al modulo, como el menu');
+  assert.match(caja[1], /mercader/i, 'tiene que decir de que son');
+  assert.match(caja[1], /aprobar/i, 'y que hay que aprobarlos');
+  assert.ok(!/Despachos en tu correo/.test(html), 'y no queda el titulo viejo en ningun lado');
+});
