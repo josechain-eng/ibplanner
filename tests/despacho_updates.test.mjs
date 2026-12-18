@@ -847,3 +847,21 @@ test('un codigo que figura en dos despachos no se le pasa a ninguno', () => {
   assert.match(user, /IMP-049-26/, 'el codigo propio de julio se conserva');
   assert.match(user, /AAAU1111111/, 'y el BL de marzo tambien');
 });
+
+test('los codigos son un camino ADEMAS de los otros, nunca un requisito', () => {
+  // REGRESION MEDIDA EN PRODUCCION (18-dic-2026). Al pasar los codigos escribi
+  // "Un codigo que no figura en ninguna lista codigos= no vincula nada",
+  // queriendo decir "no inventes codigos". El modelo lo leyo como "si el codigo
+  // del hilo no esta en codigos=, no vincules": CTI260 empezo a atarse bien,
+  // pero CMI187 y CMI166, que YA vinculaban por marca y fechas, se quedaron sin
+  // vinculo. Arreglar una cosa rompio otras dos.
+  //
+  // 12 de los 22 despachos de Pepe no tienen ningun codigo. Si los codigos
+  // fueran un requisito, esos 12 no podrian vincularse nunca mas.
+  const { SP } = puras();
+  assert.ok(!/no vincula nada/.test(SP), 'la frase que causo la regresion no puede volver');
+  assert.match(SP, /ADEMAS de los otros|no es un requisito/i,
+    'el prompt tiene que decir que los codigos no reemplazan a la marca y las fechas');
+  assert.match(SP, /no tiene codigos|sin codigos/i,
+    'y que un despacho sin codigos se vincula igual, como siempre');
+});
