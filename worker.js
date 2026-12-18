@@ -2583,6 +2583,7 @@ const DU_SP = 'Eres el lector de correos de logistica de importacion de LB Plann
   'Si el correo no dice el anio, usa el de la fecha del correo; si el mes ya paso respecto de esa fecha y no es evidente, omite el campo. ' +
   'No pongas un campo que el correo solo menciona como pasado o como pregunta, ni una fecha que el correo no escriba.\n\n' +
   'VINCULO CON UN DESPACHO EXISTENTE (solo la primera vez que se ve un embarque)\n' +
+  '- Cada despacho puede traer codigos= : los codigos que lo identifican (packing, factura, BL, contenedor, su numero IMP). Si un correo del hilo cita uno de esos codigos tal cual, ese es el despacho, y es la evidencia mas fuerte que hay: mandan sobre la marca y las fechas. Un codigo que no figura en ninguna lista codigos= no vincula nada.\n' +
   '- Propon vinculo solo con evidencia escrita en el cuerpo: marca, temporada, numero de factura, monto, cantidad de prendas, fecha de despacho. ' +
   'La evidencia va en "porque", en una frase corta ("CMI187 = Hugo Boss, September 26 -> despacho del 17-sep"). Sin porque no hay vinculo.\n' +
   '- La numeracion IMP se reinicia cada anio: IMP-009 es un embarque distinto en cada anio (existen IMP-009 de 2016 a 2024). ' +
@@ -2626,12 +2627,65 @@ function _duPreparar(h) {
 }
 
 // ctx = { imports: [...], clientes: { id: nombre }, operaciones: [nombres] }
+// Los codigos que de verdad identifican un despacho --packing, factura, BL,
+// contenedor, IMP-xxx-aa-- viven en las NOTAS, y de cada despacho el modelo solo
+// veia marca, temporada, prendas, monto, fecha y estado. Por eso el hilo CTI260,
+// que citaba solo el BL de un contenedor, no se pudo atar a su despacho de Mango
+// (18-dic-2026): con lo que recibia era imposible, no fue un error de criterio.
+//
+// Se le pasan los CODIGOS, nunca el texto que los rodea. Una nota es prosa, y
+// parte de esa prosa puede venir de un correo de terceros (los hechos que Pepe
+// aplica); entraria al prompt por la puerta de los DATOS, que el modelo atiende
+// mas que a los hilos. Un codigo es [A-Z0-9-]: no puede llevar una instruccion.
+function _duCodigos(i) {
+  const txt = _duSinAcentos(String((i.notes || '') + ' ' + (i.operacion || ''))).toUpperCase();
+  const out = [];
+  const visto = Object.create(null);
+  const re = /[A-Z0-9][A-Z0-9-]{4,23}/g;
+  let m;
+  while ((m = re.exec(txt)) !== null && out.length < 8) {
+    const c = m[0].replace(/-+$/, '');
+    if (c.length < 5) continue;
+    if (!/[0-9]/.test(c)) continue;                  // una palabra no es un codigo
+    if (!/[A-Z]/.test(c) && c.length < 7) continue;  // ni un numero corto (montos, cantidades)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(c)) continue;    // ni una fecha
+    if (visto[c]) continue;
+    visto[c] = 1;
+    out.push(c);
+  }
+  return out;
+}
+
+// Un codigo que figura en DOS despachos no identifica a ninguno, y es un caso
+// real: la nota de Boss jul-26 dice "el cuadro dice IMP-038-26, repetido del
+// despacho de marzo". Ahi el IMP-038-26 es de verdad el de marzo, pero desde
+// las notas no hay forma de saber cual ficha es la duena. Se cae de las dos:
+// se pierde una pista, y lo que no puede pasar --atar el hilo al despacho
+// equivocado-- no pasa.
+function _duCodigosMapa(imports) {
+  const cuantos = Object.create(null);
+  const porId = Object.create(null);
+  (imports || []).forEach(function (i) {
+    if (!i || !i.id) return;
+    const cs = _duCodigos(i);
+    porId[i.id] = cs;
+    cs.forEach(function (c) { cuantos[c] = (cuantos[c] || 0) + 1; });
+  });
+  const out = Object.create(null);
+  Object.keys(porId).forEach(function (id) {
+    out[id] = porId[id].filter(function (c) { return cuantos[c] === 1; }).join(',');
+  });
+  return out;
+}
+
 function _duArmarPrompt(hilos, ctx) {
   ctx = ctx || {};
+  const codigos = _duCodigosMapa(ctx.imports);
   const imps = (ctx.imports || []).map(function (i) {
     return '- id=' + _duId(i.id) + ' | marca=' + _duLimpiar((ctx.clientes || {})[i.clientId] || '?') + ' | temporada=' + _duLimpiar(i.season || '') +
       ' | prendas=' + (i.items || '') + ' | monto_usd=' + (i.amount || '') + ' | fecha_despacho=' + _duLimpiar(i.dateDispatch || '') +
-      ' | estado=' + _duLimpiar(i.status || '');
+      ' | estado=' + _duLimpiar(i.status || '') +
+      (codigos[i.id] ? ' | codigos=' + codigos[i.id] : '');
   });
   const ops = (ctx.operaciones || []).map(function (o) { return '- ' + _duLimpiar(o); });
   const cuerpo = hilos.map(_duPreparar).map(function (h, i) {
