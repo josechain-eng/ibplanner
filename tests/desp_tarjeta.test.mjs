@@ -21,7 +21,7 @@ const _impAutoriz = new Function(corte('function _impAutoriz(imp, hoy) {', '\n}\
 const _impHoy = new Function(corte('function _impHoy(ms) {', '\n}\n') + '\nreturn _impHoy;')();
 const win = {};
 for (const n of ['_despFecha', '_despHoyMs', '_despCanon', '_despHash', '_despHechoId', '_despRecortar', '_despRevisar', '_despValidar', '_despAplicar',
-  '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despEtiqueta', '_despNombre', '_despGuardar', '_despPatch', '_despPuente', '_despNovedades']) {
+  '_lbpFetchReintento', '_despVieja', '_tpFiltrar', '_mktAplicar', '_tpPodarDecididas', '_despEscribe', '_despItemId', '_despMezclar', '_despItems', '_despAccion', '_despVista', '_despEtiqueta', '_despNombre', '_despGuardar', '_despPatch', '_despPuente', '_despNovedades']) {
   new Function('window', '_impAutoriz', '_impHoy', corte('window.' + n + ' = function', '\n};\n'))(win, _impAutoriz, _impHoy);
 }
 const BLOQUE = corte('var DespachosCorreo = function DespachosCorreo(props) {', '\n};\n');
@@ -347,6 +347,8 @@ function montar(data, estados, { url = 'https://w.test', key = 'k 1', respuesta,
   const stub = { createElement: (type, props, ...kids) => ({ type, props: props || {}, kids: kids.flat(Infinity) }) };
   const useState = (ini) => { const k = n++; if (!(k in vals)) { const v = cola.length ? cola.shift() : ini; vals[k] = v === undefined ? ini : v; } return [vals[k], (x) => sets.push([k, x])]; };
   const useMemo = (f, deps) => { const k = mm++; const m = memo[k]; if (m && m.deps.length === deps.length && m.deps.every((x, i) => x === deps[i])) return m.val; const val = f(); memo[k] = { deps, val }; return val; };
+  // Sin espera entre reintentos: la tarjeta reintenta una vez cuando el pedido se corta
+  // (ver _lbpFetchReintento) y en produccion aguarda 4 s. Aqui el camino es el mismo, sin dormir.
   const w = Object.assign(Object.create(win), { LBP_WORKER_URL: url, _despVista: (...a) => { vistas++; return win._despVista(...a); } });
   const fetchStub = (u) => { fetches.push(u); const r = typeof respuesta === 'function' ? respuesta(u) : respuesta; return (falla && (falla === true || falla(u))) ? Promise.reject(new Error('x')) : Promise.resolve({ json: () => Promise.resolve(r) }); };
   const alm = almacen || {};
@@ -359,6 +361,10 @@ function montar(data, estados, { url = 'https://w.test', key = 'k 1', respuesta,
   return m;
 }
 const espera = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
+// La tarjeta reintenta una vez cuando el pedido se corta (_lbpFetchReintento) y en
+// produccion espera 4 s. El helper leyo `win` al cargarse, asi que la espera se fija aqui:
+// mismo camino, sin dormir.
+win._lbpEsperaReintento = 0;
 
 test('al abrir, trae /despacho-updates con la clave codificada y sin refresh', async () => {
   const d = datos();
@@ -927,6 +933,18 @@ test('el boton manual (refresh=1) no dispara una segunda relectura aunque la mar
   botones(m.arbol, '↻ volver a leer')[0].props.onClick(); await espera();
   assert.equal(m.fetches.length, 1);
   assert.ok(urlRefresh(m.fetches[0]));
+});
+
+test('si el primer pedido se corta, reintenta y la manana no se pierde', async () => {
+  // La manana del 21-dic-2026: Pepe abrio ~8:00, la lectura del dia todavia se estaba
+  // armando con el modelo, su pedido murio esperando y la tarjeta se quedo en
+  // "Error de red al leer los correos de despachos" hasta que el tocara el boton.
+  let n = 0;
+  const m = montar(datos(), ['cargando'], { ahora: AHORA, falla: () => (++n === 1), respuesta: respuestaCon(iso(AHORA)) });
+  m.efectos[0](); await espera();
+  assert.equal(m.fetches.length, 2, 'no reintento el pedido cortado');
+  assert.ok(!m.sets.some(x => x[0] === 2 && x[1]), 'mostro un error habiendo respuesta en el reintento');
+  assert.ok(m.sets.some(x => x[0] === 1 && typeof x[1] === 'function'), 'no llego a mostrar las propuestas');
 });
 
 test('si la relectura automatica falla, se queda con la lectura que ya habia y no muestra error', async () => {

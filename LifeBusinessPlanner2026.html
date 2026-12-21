@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.16';
+  window.LBP_VERSION = '6.17';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -3287,6 +3287,30 @@ window._despVista = function(it, data, hoy){
 // tarjeta y no supo que estaba por aprobar: lo que veia era el asunto del correo
 // ("ENVIO NOTA DE COBRANZA"), que describe el correo y no su mercaderia.
 // Prioridad: lo que el tiene que HACER manda sobre lo que la app va a escribir.
+// Un pedido cortado no es una respuesta (Pepe, 21-dic-2026). La lectura del dia de
+// Ship y de las tareas propuestas se arma con el modelo y tarda; el primer pedido de
+// la manana muere esperando y la tarjeta se quedaba en "Error de red" hasta que el
+// tocara "volver a leer". Reintenta una vez, con una pausa: volver al toque es volver
+// a morir, porque del otro lado el modelo sigue armando la misma lectura.
+window._lbpFetchReintento = function(url, opciones){
+  var o = opciones || {};
+  var veces = o.veces || 2;                 // el pedido original mas un reintento
+  // La espera se puede fijar desde fuera (window._lbpEsperaReintento) para que las
+  // pruebas recorran el camino de verdad sin quedarse 4 segundos dormidas.
+  var porDefecto = window._lbpEsperaReintento === undefined ? 4000 : window._lbpEsperaReintento;
+  var esperaMs = o.esperaMs === undefined ? porDefecto : o.esperaMs;
+  var traer = o.fetch || function(u){ return fetch(u); };
+  var dormir = o.dormir || function(ms){ return new Promise(function(r){ setTimeout(r, ms); }); };
+  var intento = 0;
+  var probar = function(){
+    intento++;
+    return traer(url).then(function(r){ return r.json(); }).catch(function(e){
+      if (intento >= veces) throw e;        // para: un reintento sin fin deja la tarjeta colgada
+      return dormir(esperaMs).then(probar);
+    });
+  };
+  return probar();
+};
 window._despEtiqueta = function(v){
   if (!v) return '';
   if (v.nivel === 'pedir' || v.nivel === 'tarde') return '(hay algo que hacer: la autorizaci\u00f3n previa)';
@@ -22518,8 +22542,7 @@ var DespachosCorreo = function DespachosCorreo(props) {
     var key = localStorage.getItem('lbp_sync_key') || '';
     if (!window.LBP_WORKER_URL || !key) { if (!auto) { setFase(''); setErr(''); } return; }
     if (!auto) { setFase('cargando'); setErr(''); }
-    fetch(window.LBP_WORKER_URL+'/despacho-updates?key='+encodeURIComponent(key)+(refrescar?'&refresh=1':''))
-      .then(function(r){return r.json();})
+    window._lbpFetchReintento(window.LBP_WORKER_URL+'/despacho-updates?key='+encodeURIComponent(key)+(refrescar?'&refresh=1':''), { fetch: fetch, veces: auto ? 1 : 2 })
       .then(function(res){
         if (!auto) setFase('');
         if (!res || res.error) { if (auto) return; setItems(null); setErr((res && res.error) || 'No pude leer los correos de despachos.'); return; }
@@ -22819,8 +22842,7 @@ var TareasPropuestas = function TareasPropuestas(props) {
     // `aviso`. Lo ya decidido no vuelve: eso lo filtran tareasDecididas y
     // reunionesDecididas, que viven en los datos y no en estas referencias.
     tratadas.current = {}; tratadasR.current = {};
-    fetch(window.LBP_WORKER_URL+'/task-proposals?key='+encodeURIComponent(key)+'&days=15'+(refrescar?'&refresh=1':''))
-      .then(function(r){return r.json();})
+    window._lbpFetchReintento(window.LBP_WORKER_URL+'/task-proposals?key='+encodeURIComponent(key)+'&days=15'+(refrescar?'&refresh=1':''), { fetch: fetch })
       .then(function(res){
         setFase('');
         if (!res || res.error) { setLote(null); setErr((res && res.error) || 'No pude leer el correo.'); return; }
@@ -23543,8 +23565,7 @@ var DespachosSinVincular = function DespachosSinVincular(props) {
     var key = localStorage.getItem('lbp_sync_key') || '';
     if (!window.LBP_WORKER_URL || !key) { setErr('Configurá el Worker URL en Cloud & Sync.'); return; }
     setCargando(true); setErr('');
-    fetch(window.LBP_WORKER_URL+'/despacho-updates?key='+encodeURIComponent(key))
-      .then(function(r){ return r.json(); })
+    window._lbpFetchReintento(window.LBP_WORKER_URL+'/despacho-updates?key='+encodeURIComponent(key), { fetch: fetch })
       .then(function(res){
         setCargando(false);
         if (!res || res.error) { setItems(null); setErr((res && typeof res.error === 'string' && res.error) || 'No pude leer los correos de despachos.'); return; }

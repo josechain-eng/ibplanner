@@ -1303,6 +1303,10 @@ async function handleRequest(request, env) {
       if (!fallos.length && !ctxFallo) {
         try { await env.LBP_KV.put(cacheKey, JSON.stringify(salida), { expirationTtl: 172800 }); } catch (err) { /* sin cache, igual responde */ }
       }
+      // Quien CALCULA esta lectura la usa de verdad: queda marcado 14 dias para que el
+      // cron se la deje lista a la manana (ver _precalentarLecturas). Se escribe aqui y no
+      // al servir cache para no gastar escrituras de KV en cada apertura.
+      try { await env.LBP_KV.put('uso:tprop:' + syncKey, String(days), { expirationTtl: 1209600 }); } catch (err) { /* el precalentado no es critico */ }
       return json(salida, 200);
     }
 
@@ -1871,6 +1875,50 @@ async function anotarQuienEscribe(env, syncKey, equipo, request) {
       { expirationTtl: 60 * 60 * 24 * 90 });
   } catch (e) {
     // El registro es diagnostico: jamas debe tumbar un guardado de datos.
+  }
+}
+
+// PRECALENTAR LA LECTURA DEL DIA (21-dic-2026).
+// Las tarjetas Ship y "tareas propuestas de la semana" se arman con el modelo la PRIMERA
+// vez que alguien abre la app cada dia, y eso tarda. La manana del 21-dic Pepe abrio ~8:00
+// y vio "Error de red al leer los correos de despachos": su pedido murio esperando y la
+// tarjeta no reintenta. Las cachas de ese dia recien se hicieron 9:50 y 10:53, cuando
+// alguien aguanto la espera. Aca se dejan listas antes de que abra.
+//
+// Ventana de 5 minutos con marca, igual que el refresco del tipo de cambio: Cloudflare
+// pierde ~20% de los disparos del cron sin dejar rastro, y una ventana de 1 minuto se
+// perderia uno de cada cinco dias.
+//
+// Solo se calienta lo que alguien usa de verdad: la marca uso:<tipo>:<clave> la escribe
+// cada endpoint cuando CALCULA (no cuando sirve cache) y dura 14 dias. Un equipo que deja
+// de abrir estas tarjetas deja de costar llamadas al modelo sin que nadie lo apague a mano.
+// No llama a sus propias URLs: entre Workers de la misma cuenta workers.dev da 404.
+async function _precalentarLecturas(env, utcH, utcM) {
+  if (!(utcH === 10 && utcM >= 40 && utcM < 45)) return;   // 6:40-6:44 en Bolivia
+  const marca = 'precal:' + _hoyBolivia();
+  try {
+    if (await env.LBP_KV.get(marca)) return;
+    // La marca se pone ANTES de calentar: dos disparos de la misma ventana no pagan dos veces.
+    await env.LBP_KV.put(marca, '1', { expirationTtl: 172800 });
+  } catch (err) { return; }
+  let registro = [];
+  try { registro = JSON.parse(await env.LBP_KV.get('synckeys_registry') || '[]'); } catch (err) { registro = []; }
+  if (!Array.isArray(registro)) registro = [];
+  for (const k of registro) {
+    let dias = null, desp = null;
+    try {
+      dias = await env.LBP_KV.get('uso:tprop:' + k);
+      desp = await env.LBP_KV.get('uso:despupd:' + k);
+    } catch (err) { continue; }
+    const rutas = [];
+    // Los mismos dias que pide la app: la cache lleva el numero en su nombre, asi que
+    // calentar otro seria trabajo que no le sirve a nadie y se paga dos veces.
+    if (dias) rutas.push('/task-proposals?days=' + encodeURIComponent(dias) + '&key=' + encodeURIComponent(k));
+    if (desp) rutas.push('/despacho-updates?key=' + encodeURIComponent(k));
+    for (const ruta of rutas) {
+      // Una lectura que falla no puede tumbar el cron: el resto del minuto sigue.
+      try { await handleRequest(new Request('https://interno' + ruta), env); } catch (err) { /* se vera al abrir */ }
+    }
   }
 }
 
@@ -3063,6 +3111,10 @@ async function _despachoUpdates(env, url) {
   if (!fallos.length && !ctxFallo) {
     try { await env.LBP_KV.put(cacheKey, JSON.stringify(salida), { expirationTtl: 172800 }); } catch (err) { /* sin cache, igual responde */ }
   }
+  // Quien CALCULA esta lectura la usa de verdad: queda marcado 14 dias para que el
+  // cron se la deje lista a la manana (ver _precalentarLecturas). Se escribe aqui y no
+  // al servir cache para no gastar escrituras de KV en cada apertura.
+  try { await env.LBP_KV.put('uso:despupd:' + syncKey, '1', { expirationTtl: 1209600 }); } catch (err) { /* el precalentado no es critico */ }
   return salida;
 }
 
@@ -4889,6 +4941,7 @@ async function scheduledHandler(event, env) {
     // Corre antes del early-return de syncKeys para no depender del registro.
     {
       const d0 = new Date(now), h = d0.getUTCHours(), mm = d0.getUTCMinutes();
+      await _precalentarLecturas(env, h, mm);
       const enVentana = (mm < 5) || (mm >= 30 && mm < 35);
       const conClima = (h === 0 && mm >= 30 && mm < 35) || (h === 11 && mm < 5) || (h === 20 && mm < 5);
       if (enVentana) {
