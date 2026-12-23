@@ -13,9 +13,10 @@ const FIN = '\n};\n';
 const j = HTML.indexOf(FIN, i);
 assert.ok(j > i, 'no encuentro el cierre de _campAplicar');
 const win = {};
-// _campAplicar usa _campVigencia (al ampliar) y _campYaEsta (para no
-// duplicar), asi que el harness carga las tres funciones del HTML publicado.
-for (const nombre of ['window._campVigencia = function', 'window._campYaEsta = function']) {
+// _campAplicar usa _campVigencia (al ampliar), _campYaEsta (para no duplicar)
+// y _campSinFin (el candado de la fecha de fin), asi que el harness carga las
+// cuatro funciones del HTML publicado.
+for (const nombre of ['window._campVigencia = function', 'window._campYaEsta = function', 'window._campSinFin = function']) {
   const k = HTML.indexOf(nombre);
   assert.ok(k > 0, 'no encuentro ' + nombre + ' en el HTML');
   new Function('window', HTML.slice(k, HTML.indexOf(FIN, k) + FIN.length))(win);
@@ -233,4 +234,40 @@ test('no escribe una campana sin tiendas', () => {
   const r = aplicar(BASE(), [a]);
   assert.equal(r.res.nuevas, 0);
   assert.ok(r.res.fallos.some(f => /tienda/.test(f)));
+});
+
+// ── El candado de la fecha de fin (23-dic-2026) ──
+// Una campana sin fecha de fin queda ACTIVA para siempre: la vigencia se
+// deriva de las fechas, no del campo `status`. Medido en vivo: el Black
+// Friday 2025 (dateEnd vacio, status FINALIZADA) seguia repartiendo 30% en
+// Mango LP y 25% en Chillibeans trece meses despues, y el motor de propuestas
+// le cobraba esos descuentos a la semana 52 de 2026. El modelo, ademas, no es
+// determinista: la misma pasada dejo el fin vacio una vez y lo completo la
+// siguiente. Por eso el fin se exige al ESCRIBIR, no solo al proponer.
+test('no escribe una campana sin fecha de fin', () => {
+  const a = accNueva();
+  a.campana = Object.assign({}, a.campana, { dateEnd: '' });
+  const r = aplicar(BASE(), [a]);
+  assert.equal(r.campaigns.length, 1);
+  assert.equal(r.res.nuevas, 0);
+  assert.equal(r.res.omitidas, 1);
+  assert.ok(r.res.fallos.some(f => /fecha de fin/.test(f)));
+});
+
+test('tampoco si la fecha de fin viene solo con espacios', () => {
+  const a = accNueva();
+  a.campana = Object.assign({}, a.campana, { dateEnd: '   ' });
+  const r = aplicar(BASE(), [a]);
+  assert.equal(r.res.nuevas, 0);
+  assert.ok(r.res.fallos.some(f => /fecha de fin/.test(f)));
+});
+
+// _campVigencia lee `dateEnd || endDate`: las campanas viejas guardaron el fin
+// en `endDate`. Si tiene fin, tiene fin, aunque sea por el nombre viejo.
+test('el fin guardado como endDate (campanas viejas) tambien vale', () => {
+  const a = accNueva();
+  a.campana = Object.assign({}, a.campana, { dateEnd: '', endDate: '2026-10-31' });
+  const r = aplicar(BASE(), [a]);
+  assert.equal(r.res.nuevas, 1);
+  assert.equal(r.campaigns.length, 2);
 });

@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.17';
+  window.LBP_VERSION = '6.18';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -2762,6 +2762,18 @@ window._campVigencia = function(c, hoyMs){
   return 'ACTIVA';
 };
 
+// El candado de la fecha de fin (23-dic-2026). Sin fin, _campVigencia de
+// arriba devuelve ACTIVA para siempre y el campo `status` no manda: el Black
+// Friday 2025 estuvo trece meses repartiendo 30% en Mango LP y 25% en
+// Chillibeans, y el motor de propuestas se los cobraba a la semana 52 de
+// 2026. La regla vive aca, una sola vez, y la usan las dos puertas por las
+// que entra una campana: _campAplicar (desde el correo) y saveCampaign (a
+// mano). `endDate` es el nombre viejo del mismo campo, el que tambien mira
+// _campVigencia.
+window._campSinFin = function(c){
+  return !String((c && (c.dateEnd || c.endDate)) || '').trim();
+};
+
 // Si una campana propuesta ya esta cargada. Una sola implementacion, usada
 // por la tarjeta (para destildarla y avisar) y por _campAplicar (para no
 // duplicar). El nombre lo escribe el modelo y cambia entre corridas, asi que
@@ -2805,6 +2817,15 @@ window._campAplicar = function(data, acciones){
       var _nom = String(c.name||'').trim();
       if (!_nom) { res.omitidas++; res.fallos.push('sin nombre, no se guardó'); return; }
       if (!c.dateStart) { res.omitidas++; res.fallos.push('sin fecha de inicio: '+_nom); return; }
+      // El candado de la fecha de fin (23-dic-2026). Sin fin, _campVigencia
+      // devuelve ACTIVA para siempre y el campo `status` no manda: el Black
+      // Friday 2025 estuvo trece meses repartiendo 30% en Mango LP y 25% en
+      // Chillibeans, y el motor de propuestas se los cobraba a la semana 52
+      // de 2026. El modelo no es determinista -- la misma pasada dejo el fin
+      // vacio una vez y lo completo la siguiente -- asi que la compuerta va
+      // aca, al escribir, no en lo que propone. `endDate` es el nombre viejo
+      // del mismo campo (lo mismo que mira _campVigencia).
+      if (window._campSinFin(c)) { res.omitidas++; res.fallos.push('sin fecha de fin: '+_nom); return; }
       if (!(c.franchises||[]).length) { res.omitidas++; res.fallos.push('sin tiendas: '+_nom); return; }
       if (window._campYaEsta({campaigns:camps}, c)) {
         res.omitidas++; res.fallos.push('ya existía: '+_nom); return;
@@ -22453,6 +22474,9 @@ var CampanasCorreo = function CampanasCorreo(props) {
           cf ? chip(cf.t, cf.c) : null),
         a.faltanDatos ? React.createElement('div',{style:{fontSize:10,color:'#F59E0B',marginBottom:5}},
           '\u26A0 Falta la fecha de inicio. Compl\u00e9tala arriba o esta campa\u00f1a no se guarda.') : null,
+        (a.tipo==='nueva' && !String((a.campana&&(a.campana.dateEnd||a.campana.endDate))||'').trim())
+          ? React.createElement('div',{style:{fontSize:10,color:'#F59E0B',marginBottom:5}},
+          '\u26A0 Falta la fecha de fin. Compl\u00e9tala arriba: sin fin la campa\u00f1a quedar\u00eda activa para siempre, as\u00ed que no se guarda.') : null,
         a.yaImportado ? React.createElement('div',{style:{fontSize:10,color:'var(--text-dim)',marginBottom:5}},
           '\u2713 Esta campa\u00f1a ya est\u00e1 cargada. Se deja destildada; t\u00edldala solo si quer\u00e9s volver a revisarla.') : null,
         a.posibleContinuacion ? React.createElement('div',{style:{fontSize:10,color:'#F59E0B',marginBottom:5}},
@@ -23058,6 +23082,10 @@ var CampaignsScreen = function CampaignsScreen(_ref_camp) {
 
   var saveCampaign = function() {
     if (!cForm.name.trim()) { alert('Ingresa el nombre de la campaña'); return; }
+    // Mismo candado que en la carga desde el correo: sin fecha de fin la
+    // campana quedaria ACTIVA para siempre y el motor de propuestas seguiria
+    // cobrando sus descuentos (Black Friday 2025, trece meses).
+    if (window._campSinFin(cForm)) { alert('Falta la fecha de fin.\n\nSin fecha de fin la campaña queda activa para siempre: los descuentos se siguen aplicando aunque la campaña ya haya terminado.'); return; }
     var camp = Object.assign({}, cForm, {id: cEdit ? cEdit.id : 'camp_'+Date.now(), franchises: cForm.franchises||[]});
     var newCamps = cEdit
       ? campaigns.map(function(x){return x.id===cEdit.id ? camp : x;})
@@ -23236,7 +23264,7 @@ var CampaignsScreen = function CampaignsScreen(_ref_camp) {
           React.createElement('input',{placeholder:'Nombre de la campaña (ej. Remate Invierno 2026)',value:cForm.name,onChange:function(e){setCForm(function(f){return Object.assign({},f,{name:e.target.value});})}}),
           React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}},
             React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},' Fecha Inicio'),React.createElement('input',{type:'date',value:cForm.dateStart,onChange:function(e){setCForm(function(f){return Object.assign({},f,{dateStart:e.target.value});})}})),
-            React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},' Fecha Final'),React.createElement('input',{type:'date',value:cForm.dateEnd,onChange:function(e){setCForm(function(f){return Object.assign({},f,{dateEnd:e.target.value});})}}))
+            React.createElement('div',null,React.createElement('label',{style:{fontSize:11,color:'var(--text-dim)'}},' Fecha Final (obligatoria)'),React.createElement('input',{type:'date',value:cForm.dateEnd,onChange:function(e){setCForm(function(f){return Object.assign({},f,{dateEnd:e.target.value});})}}))
           ),
           React.createElement('select',{value:cForm.status,onChange:function(e){setCForm(function(f){return Object.assign({},f,{status:e.target.value});})}},
             CAMP_STATUSES.map(function(s){return React.createElement('option',{key:s,value:s},s);})),
