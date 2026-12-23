@@ -15,7 +15,7 @@ Pepe (josechain@gmail.com) — builds single-file HTML/React PWA apps hosted on 
 ## Active Projects
 | Name | What |
 |------|------|
-| **LB Planner** | Life & Business Planner 2026 — single HTML PWA at josechain-eng.github.io/lbplanner/ |
+| **LB Planner** | Life & Business Planner 2026 — single HTML PWA at josechain-eng.github.io/ibplanner/ (repo `ibplanner`, NO `lbplanner`) |
 
 → Details: @memory/projects/lb-planner.md
 
