@@ -9,3 +9,14 @@ LBPlanner Backup/
 
 # Copias temporales que escriben los arneses de prueba al cargar el worker
 tests/.worker_*.mjs
+
+# Estado local de wrangler/miniflare: KV y R2 de prueba de esta Mac, mas el
+# cache de Cloudflare (que guarda ciudad, coordenadas y proveedor de internet).
+# El repo es PUBLICO: nada de esto tiene por que estar ahi, y ademas cambia
+# cada vez que se corre una prueba.
+.wrangler/
+
+# Lo que se queda en la Mac y no se publica
+scratchpad/
+Auditoria_*.html
+*.bak-*.json
