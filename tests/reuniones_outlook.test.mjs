@@ -567,7 +567,10 @@ test('una cancelada no cuenta en el KPI de Reuniones de hoy, pero sigue en la li
   // La lista sigue mostrandola (el diseno eligio marcar, no borrar); el numero no
   // la cuenta, porque es una cifra que Pepe lee.
   assert.match(html, /var todayMeetings = \(data\.meetings \|\| \[\]\)\.filter\(function\(m\) \{ return m\.date === todayStr; \}\);/);
-  assert.match(html, /var todayMeetingsVivas = todayMeetings\.filter\(function\(m\) \{ return !_reunionCancelada\(m\); \}\);/);
+  // 30-dic-2026: la cifra pasa ademas por _lbpPartirReuniones, porque un
+  // cumpleanos tampoco es una reunion de hoy. Lo de la cancelada no cambio.
+  const _viva = html.slice(html.indexOf('var todayMeetingsVivas ='), html.indexOf('var _rhm'));
+  assert.match(_viva, /!_reunionCancelada\(m\)/);
   assert.match(html, /'Reuniones','\\uD83D\\uDCC5','#9C68D6',todayMeetingsVivas\.length/);
 });
 

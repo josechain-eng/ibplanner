@@ -7635,11 +7635,13 @@ var HomeScreen = function HomeScreen(_ref14) {
   var todayMeetings = (data.meetings || []).filter(function(m) { return m.date === todayStr; });
   // El numero es una cifra que Pepe lee: una reunion cancelada no es una reunion
   // de hoy. La LISTA de abajo si la sigue mostrando, tachada y con su chip rojo.
-  var todayMeetingsVivas = todayMeetings.filter(function(m) { return !_reunionCancelada(m); });
+  // 30-dic-2026: un cumpleanos tampoco. Esta cifra sale de la MISMA cuenta que
+  // la tarjeta de arriba del tablero (_lbpReunionesHoyManana); antes la alerta
+  // «N meetings today» contaba los cumpleanos y decia 3 donde la tarjeta decia 2.
+  var todayMeetingsVivas = window._lbpPartirReuniones(todayMeetings).reuniones
+    .filter(function(m) { return !_reunionCancelada(m); });
   // Las dos cifras de la tarjeta de arriba: reuniones de hoy y de manana.
-  var _rhm = window._lbpReunionesHoyManana
-    ? window._lbpReunionesHoyManana(meetings, todayStr)
-    : { hoy: todayMeetingsVivas.length, manana: 0, total: todayMeetingsVivas.length, mananaIso: '' };
+  var _rhm = window._lbpReunionesHoyManana(meetings, todayStr);
   var overdueProjects = projects.filter(function(p) {
     return p.dueDate && p.dueDate < todayStr && !['DONE','ARCHIVED'].includes(p.status);
   });

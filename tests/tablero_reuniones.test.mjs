@@ -93,3 +93,14 @@ test('la ventana del dia muestra reuniones, cumpleanos y calendario', () => {
   assert.ok(/ag\.eventos\.length>0/.test(v), 'la ventana no muestra el calendario del dia');
   assert.ok(/Nada agendado/.test(v), 'un dia vacio deja la ventana muda');
 });
+
+// Una sola cifra de «reuniones de hoy» en toda la pantalla. La alerta
+// «N meetings today» contaba los cumpleanos: con el cumpleanos de Chelo decia
+// 3 justo al lado de la tarjeta nueva, que decia 2.
+test('la alerta de reuniones de hoy cuenta lo mismo que la tarjeta', () => {
+  const i = HTML.indexOf('var todayMeetingsVivas =');
+  assert.ok(i > 0, 'no encuentro todayMeetingsVivas');
+  const def = HTML.slice(i, HTML.indexOf('var _rhm', i));
+  assert.ok(/_lbpPartirReuniones/.test(def), 'la cifra de hoy sigue contando los cumpleanos');
+  assert.ok(/_reunionCancelada/.test(def), 'la cifra de hoy dejo de descontar las canceladas');
+});
