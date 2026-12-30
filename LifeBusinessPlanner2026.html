@@ -22,7 +22,7 @@
 <script>
 (function() {
   // ── Version ──────────────────────────────────────────────────────────────
-  window.LBP_VERSION = '6.19';
+  window.LBP_VERSION = '6.20';
 
   // ── PWA Install prompt ───────────────────────────────────────────────────
   window._installPrompt = null;
@@ -607,6 +607,48 @@
     });
     efemerides.sort(function(a, b) { return String(a.date || '').localeCompare(String(b.date || '')); });
     return { reuniones: reuniones, efemerides: efemerides };
+  };
+
+  // -- Que pasa un dia (30-dic-2026) ----------------------------------------
+  // Pepe toca un dia del calendario de la semana y quiere ver lo de ESE dia:
+  // sus reuniones, los cumpleanos y lo que marca el calendario de feriados y
+  // retail. La fecha se parte por TEXTO a proposito: pasar "2026-12-30" por
+  // `new Date` lo corre un dia en Bolivia (UTC-4), que es la trampa de siempre.
+  window._lbpAgendaDelDia = function(iso, meetings) {
+    var x = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!x) return { reuniones: [], efemerides: [], eventos: [] };
+    var anio = Number(x[1]), mes = Number(x[2]), dia = Number(x[3]);
+    var delDia = (meetings || []).filter(function(m) { return m && m.date === iso; });
+    var part = window._lbpPartirReuniones(delDia);
+    part.reuniones.sort(function(a, b) {
+      return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+    });
+    // Los movibles se piden POR ANIO: Viernes Santo de 2027 no es el de 2026.
+    var lista = (window._LBP_EVENTS || []).concat(
+      window._LBP_FERIADOS_MOVILES ? window._LBP_FERIADOS_MOVILES(anio) : []);
+    var eventos = lista.filter(function(e) { return e.m === mes && e.d === dia; })
+      .map(function(e) { return { label: e.label, cat: e.cat, aprox: e.aprox }; });
+    return { reuniones: part.reuniones, efemerides: part.efemerides, eventos: eventos };
+  };
+  // Las dos cifras de la tarjeta del tablero. Cuenta REUNIONES: un cumpleanos
+  // no es una reunion (lo aparta _lbpPartirReuniones) y una cancelada tampoco
+  // (la misma regla que `_reunionCancelada`, que vive en el otro <script>).
+  window._lbpReunionesHoyManana = function(meetings, hoyIso) {
+    var x = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(hoyIso || ''));
+    if (!x) return { hoy: 0, manana: 0, total: 0, mananaIso: '' };
+    // El dia siguiente se calcula en UTC: en local, el cambio de mes con una
+    // hora de por medio es otra forma de correrse un dia.
+    var d = new Date(Date.UTC(Number(x[1]), Number(x[2]) - 1, Number(x[3]) + 1));
+    var mananaIso = d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0')
+      + '-' + String(d.getUTCDate()).padStart(2, '0');
+    var vivas = window._lbpPartirReuniones(meetings).reuniones.filter(function(m) {
+      return !(m && m.status === 'CANCELLED');
+    });
+    var cuenta = function(f) {
+      return vivas.filter(function(m) { return m.date === f; }).length;
+    };
+    var hoy = cuenta(hoyIso), manana = cuenta(mananaIso);
+    return { hoy: hoy, manana: manana, total: hoy + manana, mananaIso: mananaIso };
   };
 
   window._gcalPull = function(setDataFn) {
@@ -7594,6 +7636,10 @@ var HomeScreen = function HomeScreen(_ref14) {
   // El numero es una cifra que Pepe lee: una reunion cancelada no es una reunion
   // de hoy. La LISTA de abajo si la sigue mostrando, tachada y con su chip rojo.
   var todayMeetingsVivas = todayMeetings.filter(function(m) { return !_reunionCancelada(m); });
+  // Las dos cifras de la tarjeta de arriba: reuniones de hoy y de manana.
+  var _rhm = window._lbpReunionesHoyManana
+    ? window._lbpReunionesHoyManana(meetings, todayStr)
+    : { hoy: todayMeetingsVivas.length, manana: 0, total: todayMeetingsVivas.length, mananaIso: '' };
   var overdueProjects = projects.filter(function(p) {
     return p.dueDate && p.dueDate < todayStr && !['DONE','ARCHIVED'].includes(p.status);
   });
@@ -7670,6 +7716,11 @@ var HomeScreen = function HomeScreen(_ref14) {
     _useStateHVM2 = _slicedToArray(_useStateHVM, 2),
     viewMeeting = _useStateHVM2[0],
     setViewMeeting = _useStateHVM2[1];
+  // El dia que Pepe toco en el calendario de la semana (ISO), o null.
+  var _useStateHDIA = useState(null),
+    _useStateHDIA2 = _slicedToArray(_useStateHDIA, 2),
+    diaAgenda = _useStateHDIA2[0],
+    setDiaAgenda = _useStateHDIA2[1];
   var _useStateHVT = useState(null),
     _useStateHVT2 = _slicedToArray(_useStateHVT, 2),
     viewTask = _useStateHVT2[0],
@@ -7943,14 +7994,18 @@ var HomeScreen = function HomeScreen(_ref14) {
     route: 'tasks',
     filter: 'today'
   }, {
-    label: 'Overdue',
-    value: overdueTasks.length,
-    color: overdueTasks.length > 0 ? '#F44336' : '#4CAF50',
-    route: 'tasks',
-    filter: 'overdue'
+    // 30-dic-2026: aca estaba «Overdue». Lo vencido ya se ve en el globo rojo
+    // del menu de Tareas y en las alertas; lo que no se veia de un vistazo era
+    // si hay reunion hoy o manana, que es lo que ordena el dia.
+    label: 'Reuniones hoy \u00b7 ma\u00f1ana',
+    value: _rhm.hoy + ' \u00b7 ' + _rhm.manana,
+    title: _rhm.hoy + ' hoy, ' + _rhm.manana + ' ma\u00f1ana',
+    color: _rhm.total > 0 ? '#9C68D6' : '#4CAF50',
+    route: 'meetings'
   }].map(function (s) {
     return /*#__PURE__*/React.createElement("div", {
       key: s.label,
+      title: s.title || '',
       onClick: function onClick() { if (s.filter) { if (s.route==='projects') window._lbpProjectFilter = s.filter; else window._lbpTaskFilter = s.filter; } navigate(s.route); },
       style: {
         background: 'rgba(255,255,255,.1)',
@@ -8105,6 +8160,166 @@ var HomeScreen = function HomeScreen(_ref14) {
     return React.createElement('div',{style:{margin:'12px 24px 0',background:'var(--surface)',border:'1px solid var(--border)',borderRadius:14,padding:'11px 13px',display:'flex',flexDirection:'column',gap:9}},
       sectRates, sectWeather, sectEvents
     );
+  })(),
+  /*#__PURE__*/React.createElement("div", {
+    className: "section-title"
+  }, /*#__PURE__*/React.createElement("span", {
+    style:{cursor:'pointer',display:'inline-block',padding:'2px 0'},
+    onTouchStart:function(e){
+      e.stopPropagation();
+      clearTimeout(window._lbpLpt);
+      window._lbpLpt=setTimeout(function(){window._lbpNewMeeting=true;navigate('meetings');},600);
+    },
+    onTouchEnd:function(e){ e.stopPropagation(); clearTimeout(window._lbpLpt); },
+    onTouchMove:function(e){ clearTimeout(window._lbpLpt); },
+    onContextMenu:function(e){ e.preventDefault(); window._lbpNewMeeting=true; navigate('meetings'); },
+    title:"Mantener presionado para agregar reuni\u00f3n"
+  }, "\uD83D\uDCC5 This Week's Meetings")), /*#__PURE__*/React.createElement("div", {
+    className: "card mb-16",
+    style: {padding: 8}
+  }, (function() {
+    var ws = new Date();
+    var dow = ws.getDay();
+    ws.setDate(ws.getDate() - (dow === 0 ? 6 : dow - 1));
+    var dayLabels = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+    return React.createElement("div", {style:{display:"flex",gap:4,overflowX:"auto",paddingBottom:4}},
+      dayLabels.map(function(lbl, i) {
+        var d = new Date(ws);
+        d.setDate(d.getDate() + i);
+        var ds = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+        var dm = (meetings||[]).filter(function(m){ return m.date === ds; });
+        var isToday = ds === todayStr;
+        return React.createElement("div", {
+          key: ds,
+          style:{flex:"1 0 0",minWidth:40,textAlign:"center",borderRadius:8,padding:"6px 2px",
+                 background: isToday ? "var(--purple)" : "var(--surface)",
+                 border: "1px solid " + (isToday ? "var(--purple-light)" : "var(--border)"),
+                 display:"flex",flexDirection:"column",alignItems:"center",userSelect:"none"},
+          // 30-dic-2026: tocar el dia ABRE lo que pasa ese dia; mantenerlo
+          // presionado lleva al modulo de Reuniones. Agendar con la fecha ya
+          // puesta (lo que hacia antes el long press) quedo como boton dentro
+          // de la ventana del dia, asi que el atajo no se perdio.
+          onTouchStart:function(e){
+            e.stopPropagation();
+            clearTimeout(window._lbpLpt);
+            window._lbpLpLargo=false;
+            window._lbpLpt=setTimeout(function(){window._lbpLpLargo=true;navigate('meetings');},600);
+          },
+          onTouchEnd:function(e){e.stopPropagation();clearTimeout(window._lbpLpt);},
+          onTouchMove:function(){clearTimeout(window._lbpLpt);},
+          onContextMenu:function(e){e.preventDefault();navigate('meetings');},
+          // Si ya disparo el long press, el click que viene atras no abre nada.
+          onClick:function(){ if(window._lbpLpLargo){window._lbpLpLargo=false;return;} setDiaAgenda(ds); }
+        },
+          React.createElement("div", {style:{fontSize:10,fontWeight:700,color:isToday?"#fff":"var(--text-dim)",marginBottom:2}}, lbl),
+          React.createElement("div", {style:{fontSize:11,fontWeight:600,color:isToday?"#fff":"var(--text)",marginBottom:4}}, d.getDate()),
+          dm.length === 0
+            ? React.createElement("div", {style:{fontSize:9,color:isToday?"rgba(255,255,255,0.5)":"var(--border)"}}, "\u2022")
+            : dm.map(function(m) {
+                return React.createElement("div", {
+                  key: m.id,
+                  style:{fontSize:9,background:isToday?"rgba(255,255,255,0.25)":"var(--purple)",color:"#fff",
+                         borderRadius:4,padding:"2px 4px",marginBottom:2,cursor:"pointer",
+                         maxWidth:"100%",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",
+                         width:"100%",boxSizing:"border-box"},
+                  title: m.title,
+                  // Para que tocar la reunion abra ESA reunion y no la ventana
+                  // del dia, que es la que escucha el click de la celda.
+                  onClick: function(ev){ ev.stopPropagation(); setViewMeeting(m); }
+                }, m.startTime ? m.startTime.slice(0,5)+" " : "", m.title);
+              })
+        );
+      })
+    );
+  })()), viewMeeting && /*#__PURE__*/React.createElement(Modal, {
+    title: viewMeeting.title || "Meeting",
+    onClose: function onClose() { return setViewMeeting(null); },
+    footer: /*#__PURE__*/React.createElement(React.Fragment, null,
+      /*#__PURE__*/React.createElement("button", {className:"btn btn-secondary", onClick:function(){setViewMeeting(null);}}, "Close")
+    )
+  }, /*#__PURE__*/React.createElement("div", {style:{padding:"8px 0"}},
+    viewMeeting.date && /*#__PURE__*/React.createElement("div", {className:"form-group"},
+      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCC5 Date"),
+      /*#__PURE__*/React.createElement("div", null, viewMeeting.date)
+    ),
+    (viewMeeting.startTime || viewMeeting.endTime) && /*#__PURE__*/React.createElement("div", {className:"form-group"},
+      /*#__PURE__*/React.createElement("label", null, "\u23F0 Time"),
+      /*#__PURE__*/React.createElement("div", null, viewMeeting.startTime || "", viewMeeting.endTime && viewMeeting.endTime !== viewMeeting.startTime ? " \u2013 " + viewMeeting.endTime : "")
+    ),
+    viewMeeting.location && /*#__PURE__*/React.createElement("div", {className:"form-group"},
+      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCCD Location"),
+      /*#__PURE__*/React.createElement("div", null, viewMeeting.location)
+    ),
+    viewMeeting.agenda && /*#__PURE__*/React.createElement("div", {className:"form-group"},
+      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCCB Agenda"),
+      /*#__PURE__*/React.createElement("div", {style:{whiteSpace:"pre-wrap",fontSize:13}}, viewMeeting.agenda)
+    ),
+    viewMeeting.notes && /*#__PURE__*/React.createElement("div", {className:"form-group"},
+      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCDD Notes"),
+      /*#__PURE__*/React.createElement("div", {style:{whiteSpace:"pre-wrap",fontSize:13}}, viewMeeting.notes)
+    )
+  )),
+  // ── VENTANA DEL DÍA (30-dic-2026) ───────────────────────────────────────
+  // Lo que pasa el día que Pepe tocó en el calendario de la semana: reuniones,
+  // cumpleaños y el calendario de feriados y retail, en una sola ventana.
+  diaAgenda && /*VENTANA_DIA*/ (function(){
+    var ag = window._lbpAgendaDelDia ? window._lbpAgendaDelDia(diaAgenda, meetings)
+      : {reuniones:[],efemerides:[],eventos:[]};
+    var CATD = {feriado:{c:'#F44336',ic:'🇧🇴'},escolar:{c:'#2DD4BF',ic:'🏫'},retail:{c:'#C9A84C',ic:'🛍️'},marketing:{c:'#9C68D6',ic:'📣'}};
+    var DIAS = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
+    var px = /^(\d{4})-(\d{2})-(\d{2})$/.exec(diaAgenda);
+    // Mediodía a propósito: con la fecha pelada, el día de la semana se corre
+    // en UTC-4 y el título diría el día anterior.
+    var dd = px ? new Date(Number(px[1]), Number(px[2])-1, Number(px[3]), 12, 0, 0) : null;
+    var titulo = (dd ? DIAS[dd.getDay()] + ' ' : '')
+      + (window._lbpFechaCorta ? window._lbpFechaCorta(diaAgenda) : diaAgenda);
+    var _dsDia = diaAgenda;
+    var vacio = !ag.reuniones.length && !ag.efemerides.length && !ag.eventos.length;
+    var rotulo = function(t){ return React.createElement("div", {style:{fontSize:9,fontWeight:800,letterSpacing:'.6px',opacity:.6,textTransform:'uppercase',marginBottom:5}}, t); };
+    return React.createElement(Modal, {
+      title: '📅 ' + titulo,
+      onClose: function(){ setDiaAgenda(null); },
+      footer: React.createElement(React.Fragment, null,
+        React.createElement("button", {className:"btn btn-secondary", onClick:function(){ setDiaAgenda(null); }}, "Cerrar"),
+        React.createElement("button", {className:"btn btn-secondary", onClick:function(){ setDiaAgenda(null); navigate('meetings'); }}, "Ver reuniones →"),
+        React.createElement("button", {className:"btn btn-primary", onClick:function(){ setDiaAgenda(null); window._lbpNewMeeting=_dsDia; navigate('meetings'); }}, "+ Nueva reunión")
+      )
+    }, React.createElement("div", {style:{padding:'4px 0'}},
+      vacio && React.createElement("div", {style:{fontSize:13,opacity:.6,padding:'8px 0'}}, "Nada agendado este día."),
+      ag.reuniones.length>0 && React.createElement("div", {style:{marginBottom:10}}, rotulo("Reuniones"),
+        ag.reuniones.map(function(m,i){
+          var ch = _chipReunion(m);
+          return React.createElement("div", {key:m.id||i,
+            onClick:function(){ setDiaAgenda(null); setViewMeeting(m); },
+            style:{display:'flex',alignItems:'center',gap:8,padding:'7px 10px',background:'rgba(156,104,214,.1)',border:'1px solid rgba(156,104,214,.25)',borderRadius:8,marginBottom:5,cursor:'pointer'}},
+            m.startTime && React.createElement("span", {style:{fontSize:11,fontWeight:700,color:'#9C68D6',background:'rgba(156,104,214,.2)',borderRadius:5,padding:'2px 6px',flexShrink:0}}, m.startTime),
+            React.createElement("span", {style:{fontSize:12,fontWeight:500,flex:1,minWidth:0,
+              textDecoration:_reunionCancelada(m)?'line-through':'none',opacity:_reunionCancelada(m)?.55:1}}, m.title),
+            ch && React.createElement("span", {style:{fontSize:10,fontWeight:700,borderRadius:5,padding:'2px 6px',flexShrink:0,color:ch.color,background:ch.fondo}}, ch.texto)
+          );
+        })
+      ),
+      ag.efemerides.length>0 && React.createElement("div", {style:{marginBottom:10}}, rotulo("Cumpleaños"),
+        ag.efemerides.map(function(m,i){
+          return React.createElement("div", {key:m.id||i,
+            style:{display:'flex',alignItems:'center',gap:8,padding:'5px 0',fontSize:12}},
+            React.createElement("span", {style:{fontSize:13,flexShrink:0}}, "🎂"),
+            React.createElement("span", {style:{opacity:.9}}, m.title)
+          );
+        })
+      ),
+      ag.eventos.length>0 && React.createElement("div", null, rotulo("Calendario"),
+        ag.eventos.map(function(e,i){
+          var cc = CATD[e.cat] || CATD.retail;
+          return React.createElement("div", {key:i,
+            style:{display:'flex',alignItems:'center',gap:8,padding:'5px 0',fontSize:12}},
+            React.createElement("span", {style:{fontSize:13,flexShrink:0}}, cc.ic),
+            React.createElement("span", {style:{opacity:.9,color:cc.c,fontWeight:600}}, e.label),
+            e.aprox && React.createElement("span", {style:{opacity:.45,fontSize:11}}, "~ aprox.")
+          );
+        })
+      )
+    ));
   })(),
   /*#__PURE__*/React.createElement("div",{style:{margin:'12px 24px 0',background:'rgba(156,104,214,.12)',border:'1px solid rgba(156,104,214,.35)',borderRadius:14,overflow:'hidden'}},
     /*#__PURE__*/React.createElement("div",{onClick:function(){setBrfOpen(function(v){return!v;});},style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 14px',cursor:'pointer'}},
@@ -8665,96 +8880,6 @@ fhVisible&&(data.clients||[]).filter(function(c){var hasFr=(data.clients||[]).so
       );
     }));
   })(),
-  /*#__PURE__*/React.createElement("div", {
-    className: "section-title"
-  }, /*#__PURE__*/React.createElement("span", {
-    style:{cursor:'pointer',display:'inline-block',padding:'2px 0'},
-    onTouchStart:function(e){
-      e.stopPropagation();
-      clearTimeout(window._lbpLpt);
-      window._lbpLpt=setTimeout(function(){window._lbpNewMeeting=true;navigate('meetings');},600);
-    },
-    onTouchEnd:function(e){ e.stopPropagation(); clearTimeout(window._lbpLpt); },
-    onTouchMove:function(e){ clearTimeout(window._lbpLpt); },
-    onContextMenu:function(e){ e.preventDefault(); window._lbpNewMeeting=true; navigate('meetings'); },
-    title:"Mantener presionado para agregar reuni\u00f3n"
-  }, "\uD83D\uDCC5 This Week's Meetings")), /*#__PURE__*/React.createElement("div", {
-    className: "card mb-16",
-    style: {padding: 8}
-  }, (function() {
-    var ws = new Date();
-    var dow = ws.getDay();
-    ws.setDate(ws.getDate() - (dow === 0 ? 6 : dow - 1));
-    var dayLabels = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-    return React.createElement("div", {style:{display:"flex",gap:4,overflowX:"auto",paddingBottom:4}},
-      dayLabels.map(function(lbl, i) {
-        var d = new Date(ws);
-        d.setDate(d.getDate() + i);
-        var ds = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
-        var dm = (meetings||[]).filter(function(m){ return m.date === ds; });
-        var isToday = ds === todayStr;
-        return React.createElement("div", {
-          key: ds,
-          style:{flex:"1 0 0",minWidth:40,textAlign:"center",borderRadius:8,padding:"6px 2px",
-                 background: isToday ? "var(--purple)" : "var(--surface)",
-                 border: "1px solid " + (isToday ? "var(--purple-light)" : "var(--border)"),
-                 display:"flex",flexDirection:"column",alignItems:"center",userSelect:"none"},
-          onTouchStart:function(e){
-            e.stopPropagation();
-            clearTimeout(window._lbpLpt);
-            var _ds=ds;
-            window._lbpLpt=setTimeout(function(){window._lbpNewMeeting=_ds;navigate('meetings');},600);
-          },
-          onTouchEnd:function(e){e.stopPropagation();clearTimeout(window._lbpLpt);},
-          onTouchMove:function(){clearTimeout(window._lbpLpt);},
-          onContextMenu:function(e){e.preventDefault();window._lbpNewMeeting=ds;navigate('meetings');}
-        },
-          React.createElement("div", {style:{fontSize:10,fontWeight:700,color:isToday?"#fff":"var(--text-dim)",marginBottom:2}}, lbl),
-          React.createElement("div", {style:{fontSize:11,fontWeight:600,color:isToday?"#fff":"var(--text)",marginBottom:4}}, d.getDate()),
-          dm.length === 0
-            ? React.createElement("div", {style:{fontSize:9,color:isToday?"rgba(255,255,255,0.5)":"var(--border)"}}, "\u2022")
-            : dm.map(function(m) {
-                return React.createElement("div", {
-                  key: m.id,
-                  style:{fontSize:9,background:isToday?"rgba(255,255,255,0.25)":"var(--purple)",color:"#fff",
-                         borderRadius:4,padding:"2px 4px",marginBottom:2,cursor:"pointer",
-                         maxWidth:"100%",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",
-                         width:"100%",boxSizing:"border-box"},
-                  title: m.title,
-                  onClick: function(){ setViewMeeting(m); }
-                }, m.startTime ? m.startTime.slice(0,5)+" " : "", m.title);
-              })
-        );
-      })
-    );
-  })()), viewMeeting && /*#__PURE__*/React.createElement(Modal, {
-    title: viewMeeting.title || "Meeting",
-    onClose: function onClose() { return setViewMeeting(null); },
-    footer: /*#__PURE__*/React.createElement(React.Fragment, null,
-      /*#__PURE__*/React.createElement("button", {className:"btn btn-secondary", onClick:function(){setViewMeeting(null);}}, "Close")
-    )
-  }, /*#__PURE__*/React.createElement("div", {style:{padding:"8px 0"}},
-    viewMeeting.date && /*#__PURE__*/React.createElement("div", {className:"form-group"},
-      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCC5 Date"),
-      /*#__PURE__*/React.createElement("div", null, viewMeeting.date)
-    ),
-    (viewMeeting.startTime || viewMeeting.endTime) && /*#__PURE__*/React.createElement("div", {className:"form-group"},
-      /*#__PURE__*/React.createElement("label", null, "\u23F0 Time"),
-      /*#__PURE__*/React.createElement("div", null, viewMeeting.startTime || "", viewMeeting.endTime && viewMeeting.endTime !== viewMeeting.startTime ? " \u2013 " + viewMeeting.endTime : "")
-    ),
-    viewMeeting.location && /*#__PURE__*/React.createElement("div", {className:"form-group"},
-      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCCD Location"),
-      /*#__PURE__*/React.createElement("div", null, viewMeeting.location)
-    ),
-    viewMeeting.agenda && /*#__PURE__*/React.createElement("div", {className:"form-group"},
-      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCCB Agenda"),
-      /*#__PURE__*/React.createElement("div", {style:{whiteSpace:"pre-wrap",fontSize:13}}, viewMeeting.agenda)
-    ),
-    viewMeeting.notes && /*#__PURE__*/React.createElement("div", {className:"form-group"},
-      /*#__PURE__*/React.createElement("label", null, "\uD83D\uDCDD Notes"),
-      /*#__PURE__*/React.createElement("div", {style:{whiteSpace:"pre-wrap",fontSize:13}}, viewMeeting.notes)
-    )
-  )),
 alertasTodas && /*VENTANA_ALERTAS*/ (function(){
     var _ahora=Date.now();
     var fr=window._lbpAsisFrescos?window._lbpAsisFrescos(asisEntrada,_ahora,data.asisDecididos):{items:[],fresca:false,deHoy:false,de:''};
